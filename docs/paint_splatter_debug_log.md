@@ -376,7 +376,10 @@ it go away. Confirmed and reasoned out:
   Note emit lattice spacing = max(restSpacing, 2*holeRadius/side), so droplet
   size still follows holeRadius; restSpacing only sets rho0 / the repel floor.
 
-### OPEN ISSUE: crown splash / satellite droplets not happening (future tuning)
+### Crown splash / satellite droplets not happening
+**RESOLVED 2026-12-23**: drops spawn as an even ball and land in a wet film
+(`--preset crown`). See the crown record in `09_paint_splatter.md`. Original note:
+
 User expectation: a droplet hitting the floor (or a wall) should throw up a
 radial crown + satellite droplets, which the current build does NOT do. This is
 a direct consequence of the close-encounter fix above: `kParticleSpacing=0.005`

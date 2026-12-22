@@ -95,3 +95,14 @@ git submodule update
   - assets: [assets/README.md](assets/README.md)
 <img width="2240" height="1506" alt="image" src="https://github.com/user-attachments/assets/f1344597-bb64-435f-b1d9-dce419839038" />
 
+## [PBR](src/examples/pbr)
+- deferred physically based rendering with image-based lighting (IBL)
+- docs: [IBL theory](docs/ibl_theory.md), [bugfix notes](docs/08_pbr_bugfixes.md)
+
+## [soap bubble](src/examples/soap_bubble)
+- thin-film interference with screen-space reflection of the background
+
+## [paint splatter](src/examples/paint_splatter)
+- GPU Position Based Fluids poured from a pendulum, drawn as a screen-space liquid that dries into a Kubelka-Munk canvas
+- scenes: `--preset default|ribbon|rosette|lissajous|filled-box|overflow|crown`
+- docs: [09_paint_splatter.md](docs/09_paint_splatter.md)

@@ -14,7 +14,9 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 5 | [pbd](../src/examples/pbd) | CPU PBD, Soft Body, Spatial Hash, 다중 시나리오 | [05_pbd.md](05_pbd.md) |
 | 6 | [cloth](../src/examples/cloth) | GPU PBD Cloth, Jacobi/Gauss-Seidel, Geometry Shader | [06_cloth.md](06_cloth.md) |
 | 7 | [deferred](../src/examples/deferred) | Deferred Shading, G-Buffer MRT, 다중 조명 | [07_deferred.md](07_deferred.md) |
-| 8 | [paint_splatter](../src/examples/paint_splatter) | GPU PBF 유체, 물감 퇴적/건조, 스포이드 분사(응집·크라운·연속 stream) | [09_paint_splatter.md](09_paint_splatter.md) |
+| 8 | [pbr](../src/examples/pbr) | Deferred PBR, IBL(irradiance/prefilter/BRDF LUT) | [08_pbr_bugfixes.md](08_pbr_bugfixes.md), [ibl_theory.md](ibl_theory.md) |
+| 9 | [soap_bubble](../src/examples/soap_bubble) | 박막 간섭, SSR, 오프스크린 배경 캡처 | — |
+| 10 | [paint_splatter](../src/examples/paint_splatter) | GPU PBF 유체, 스크린 스페이스 액체 렌더링, 물감 퇴적/건조, 진자 분사, 크라운 | [09_paint_splatter.md](09_paint_splatter.md) |
 
 ## 공통 기반 구조 (`src/base/`)
 
@@ -26,6 +28,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | `vgeu_buffer` | VMA 기반 버퍼 추상화 |
 | `vgeu_gltf` | glTF 2.0 모델 로딩 (스키닝 포함) |
 | `vgeu_texture` | 텍스처 로딩 |
+| `vgeu_ibl` | IBL 맵 생성 (irradiance, prefilter, BRDF LUT) |
 | `vgeu_camera` | 카메라 (Arcball / FPS) |
 | `vgeu_ui_overlay` | ImGui 기반 디버그 UI |
 | `vgeu_utils` | 공통 유틸리티 |
@@ -42,6 +45,8 @@ triangle
               └─► paint_splatter (GPU PBF 유체 + 물감 퇴적)
 
 deferred (독립적 렌더링 기법 — MRT + 조명)
+  └─► pbr (IBL)
+        └─► soap_bubble (박막 간섭 + SSR)
 ```
 
 ## 빌드
