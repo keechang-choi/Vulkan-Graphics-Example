@@ -89,6 +89,9 @@ example to check a change in a script:
 
 The exit code is 2 if the validation layer (Debug builds) reported errors. The
 file only ever contains the image rendered by the example, not the desktop.
+On Linux this also works without a display or a GPU, with the software driver from
+`mesa-vulkan-drivers`.
+
 `--help` lists the options of an example, e.g. `pbd --only 6 --soft-bodies 100`.
 
 # [Examples](src/examples)

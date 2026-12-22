@@ -46,19 +46,13 @@ vk::raii::Instance createInstance(const vk::raii::Context& context,
     std::cout << extensions[i] << std::endl;
   }
 
-  vk::InstanceCreateInfo createInfo;
+  vk::InstanceCreateInfo createInfo({}, &applicationInfo, {}, extensions);
+  // createInfo points to it, so it has to live until the instance is created.
+  const vk::DebugUtilsMessengerCreateInfoEXT debugCreateInfo =
+      createDebugCreateInfo();
   if (enableValidationLayers) {
-    vk::InstanceCreateInfo instanceCreateInfo({}, &applicationInfo,
-                                              validationLayers, extensions);
-
-    vk::StructureChain<vk::InstanceCreateInfo,
-                       vk::DebugUtilsMessengerCreateInfoEXT>
-        structureChain(instanceCreateInfo, createDebugCreateInfo());
-    createInfo = structureChain.get<vk::InstanceCreateInfo>();
-  } else {
-    vk::InstanceCreateInfo instanceCreateInfo({}, &applicationInfo, {},
-                                              extensions);
-    createInfo = instanceCreateInfo;
+    createInfo.setPEnabledLayerNames(validationLayers);
+    createInfo.pNext = &debugCreateInfo;
   }
 
   return vk::raii::Instance(context, createInfo);
@@ -370,20 +364,18 @@ SwapChainData::SwapChainData(const vk::raii::PhysicalDevice& physicalDevice,
                              const vk::Extent2D& extent,
                              vk::ImageUsageFlags usage, uint32_t imageCount)
     : swapChainExtent(extent), colorFormat(vk::Format::eB8G8R8A8Unorm) {
-  vk::ImageCreateInfo imageCI({}, vk::ImageType::e2D, colorFormat,
-                              vk::Extent3D(extent, 1), 1, 1,
-                              vk::SampleCountFlagBits::e1,
-                              vk::ImageTiling::eOptimal, usage);
+  vk::ImageCreateInfo imageCI(
+      {}, vk::ImageType::e2D, colorFormat, vk::Extent3D(extent, 1), 1, 1,
+      vk::SampleCountFlagBits::e1, vk::ImageTiling::eOptimal, usage);
   for (uint32_t i = 0; i < imageCount; i++) {
     vk::raii::Image image(device, imageCI);
     vk::MemoryRequirements requirements = image.getMemoryRequirements();
     vk::raii::DeviceMemory memory(
-        device,
-        vk::MemoryAllocateInfo(
-            requirements.size,
-            findMemoryType(physicalDevice.getMemoryProperties(),
-                           requirements.memoryTypeBits,
-                           vk::MemoryPropertyFlagBits::eDeviceLocal)));
+        device, vk::MemoryAllocateInfo(
+                    requirements.size,
+                    findMemoryType(physicalDevice.getMemoryProperties(),
+                                   requirements.memoryTypeBits,
+                                   vk::MemoryPropertyFlagBits::eDeviceLocal)));
     image.bindMemory(*memory, 0);
     images.push_back(*image);
     offscreenMemories.push_back(std::move(memory));
@@ -763,16 +755,17 @@ void savePresentImage(const vk::raii::PhysicalDevice& physicalDevice,
 
   const vk::DeviceSize size = vk::DeviceSize{4} * extent.width * extent.height;
   vk::raii::Buffer buffer(
-      device, vk::BufferCreateInfo({}, size,
-                                   vk::BufferUsageFlagBits::eTransferDst));
+      device,
+      vk::BufferCreateInfo({}, size, vk::BufferUsageFlagBits::eTransferDst));
   vk::MemoryRequirements requirements = buffer.getMemoryRequirements();
   vk::raii::DeviceMemory memory(
-      device, vk::MemoryAllocateInfo(
-                  requirements.size,
-                  findMemoryType(physicalDevice.getMemoryProperties(),
-                                 requirements.memoryTypeBits,
-                                 vk::MemoryPropertyFlagBits::eHostVisible |
-                                     vk::MemoryPropertyFlagBits::eHostCoherent)));
+      device,
+      vk::MemoryAllocateInfo(
+          requirements.size,
+          findMemoryType(physicalDevice.getMemoryProperties(),
+                         requirements.memoryTypeBits,
+                         vk::MemoryPropertyFlagBits::eHostVisible |
+                             vk::MemoryPropertyFlagBits::eHostCoherent)));
   buffer.bindMemory(*memory, 0);
 
   const vk::ImageSubresourceRange range(vk::ImageAspectFlagBits::eColor, 0, 1,
@@ -810,12 +803,13 @@ void savePresentImage(const vk::raii::PhysicalDevice& physicalDevice,
     if (isBgra) std::swap(pixels[i], pixels[i + 2]);
     pixels[i + 3] = 255;
   }
-  const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+  const std::filesystem::path parent =
+      std::filesystem::path(path).parent_path();
   if (!parent.empty()) std::filesystem::create_directories(parent);
-  const int written = stbi_write_png(
-      path.c_str(), static_cast<int>(extent.width),
-      static_cast<int>(extent.height), 4, pixels,
-      static_cast<int>(extent.width * 4));
+  const int written =
+      stbi_write_png(path.c_str(), static_cast<int>(extent.width),
+                     static_cast<int>(extent.height), 4, pixels,
+                     static_cast<int>(extent.width * 4));
   memory.unmapMemory();
   if (!written) throw std::runtime_error("failed to write " + path);
 }
