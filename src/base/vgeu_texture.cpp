@@ -14,8 +14,9 @@ namespace vgeu {
 
 Texture::Texture(const vk::raii::Device& device, VmaAllocator allocator,
                  const vk::raii::Queue& transferQueue,
-                 const vk::raii::CommandPool& commandPool) {
-  createEmptyTexture(device, allocator, transferQueue, commandPool);
+                 const vk::raii::CommandPool& commandPool,
+                 std::array<uint8_t, 4> rgba) {
+  createSolidTexture(device, allocator, transferQueue, commandPool, rgba);
 }
 
 void Texture::generateMipmaps(const vk::raii::CommandBuffer& cmdBuffer) {
@@ -58,15 +59,15 @@ void Texture::generateMipmaps(const vk::raii::CommandBuffer& cmdBuffer) {
                  vk::ImageLayout::eShaderReadOnlyOptimal);
 }
 
-void Texture::createEmptyTexture(const vk::raii::Device& device,
+void Texture::createSolidTexture(const vk::raii::Device& device,
                                  VmaAllocator allocator,
                                  const vk::raii::Queue& transferQueue,
-                                 const vk::raii::CommandPool& commandPool) {
+                                 const vk::raii::CommandPool& commandPool,
+                                 std::array<uint8_t, 4> rgba) {
   width = 1;
   height = 1;
   layerCount = 1;
   mipLevels = 1;
-  unsigned char buffer = 0u;
 
   {
     vgeu::VgeuBuffer stagingBuffer(
@@ -75,8 +76,7 @@ void Texture::createEmptyTexture(const vk::raii::Device& device,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
             VMA_ALLOCATION_CREATE_MAPPED_BIT);
 
-    std::memcpy(stagingBuffer.getMappedData(), &buffer,
-                stagingBuffer.getBufferSize());
+    std::memcpy(stagingBuffer.getMappedData(), rgba.data(), rgba.size());
 
     vgeuImage = std::make_unique<VgeuImage>(
         device, allocator, vk::Format::eR8G8B8A8Unorm,

@@ -56,8 +56,9 @@ TextureglTF::TextureglTF(const tinygltf::Image& gltfimage,
 
 TextureglTF::TextureglTF(const vk::raii::Device& device, VmaAllocator allocator,
                          const vk::raii::Queue& transferQueue,
-                         const vk::raii::CommandPool& commandPool)
-    : Texture(device, allocator, transferQueue, commandPool) {}
+                         const vk::raii::CommandPool& commandPool,
+                         std::array<uint8_t, 4> rgba)
+    : Texture(device, allocator, transferQueue, commandPool, rgba) {}
 
 void TextureglTF::fromglTFImage(const tinygltf::Image& gltfImage,
                                 const vk::raii::Device& device,
@@ -447,14 +448,29 @@ void Model::loadImages(tinygltf::Model& gltfModel) {
     textures.push_back(std::make_unique<TextureglTF>(
         gltfImage, device, allocator, transferQueue, commandPool));
   }
-  // Create an empty texture to be used for empty material images
-  emptyTexture = std::make_unique<TextureglTF>(device, allocator, transferQueue,
-                                               commandPool);
+  auto createSolid = [&](std::array<uint8_t, 4> rgba) {
+    return std::make_unique<TextureglTF>(device, allocator, transferQueue,
+                                         commandPool, rgba);
+  };
+  emptyTexture = createSolid({0, 0, 0, 0});
+  whiteTexture = createSolid({255, 255, 255, 255});
+  flatNormalTexture = createSolid({128, 128, 255, 255});
+}
+
+Material& Model::addMaterial() {
+  // Bindings are numbered in the order of the existing textures, so a missing
+  // one would shift all the following bindings.
+  Material& material = materials.emplace_back();
+  material.normalTexture = flatNormalTexture.get();
+  material.metallicRoughnessTexture = whiteTexture.get();
+  material.occlusionTexture = whiteTexture.get();
+  material.emissiveTexture = emptyTexture.get();
+  return material;
 }
 
 void Model::loadMaterials(const tinygltf::Model& gltfModel) {
   for (const tinygltf::Material& mat : gltfModel.materials) {
-    Material& material = materials.emplace_back();
+    Material& material = addMaterial();
     if (mat.values.find("baseColorTexture") != mat.values.end()) {
       material.baseColorTexture = getTexture(
           gltfModel.textures[mat.values.at("baseColorTexture").TextureIndex()]
@@ -486,8 +502,6 @@ void Model::loadMaterials(const tinygltf::Model& gltfModel) {
           gltfModel
               .textures[mat.additionalValues.at("normalTexture").TextureIndex()]
               .source);
-    } else {
-      material.normalTexture = emptyTexture.get();
     }
     if (mat.additionalValues.find("emissiveTexture") !=
         mat.additionalValues.end()) {
@@ -496,9 +510,6 @@ void Model::loadMaterials(const tinygltf::Model& gltfModel) {
                          .textures[mat.additionalValues.at("emissiveTexture")
                                        .TextureIndex()]
                          .source);
-    } else {
-      // TODO(kcchoi): temp test for empty emissive texture
-      material.emissiveTexture = emptyTexture.get();
     }
     if (mat.additionalValues.find("occlusionTexture") !=
         mat.additionalValues.end()) {
@@ -525,7 +536,7 @@ void Model::loadMaterials(const tinygltf::Model& gltfModel) {
   }
   // Push a default material at the end of the list for meshes with no material
   // assigned
-  materials.emplace_back().baseColorTexture = emptyTexture.get();
+  addMaterial().baseColorTexture = emptyTexture.get();
 }
 void Model::loadNode(Node* parent, const tinygltf::Node& gltfNode,
                      uint32_t nodeIndex, const tinygltf::Model& gltfModel,

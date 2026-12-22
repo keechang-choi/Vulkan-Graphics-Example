@@ -73,10 +73,11 @@ class TextureglTF : public Texture {
   TextureglTF(const tinygltf::Image& gltfimage, const vk::raii::Device& device,
               VmaAllocator allocator, const vk::raii::Queue& transferQueue,
               const vk::raii::CommandPool& commandPool);
-  // empty texture
+  // 1x1 texture of a single color
   TextureglTF(const vk::raii::Device& device, VmaAllocator allocator,
               const vk::raii::Queue& transferQueue,
-              const vk::raii::CommandPool& commandPool);
+              const vk::raii::CommandPool& commandPool,
+              std::array<uint8_t, 4> rgba);
   void fromglTFImage(const tinygltf::Image& gltfimage,
                      const vk::raii::Device& device, VmaAllocator allocator,
                      const vk::raii::Queue& transferQueue,
@@ -321,6 +322,7 @@ class Model {
   // load images from files
   void loadImages(tinygltf::Model& gltfModel);
 
+  Material& addMaterial();
   void loadMaterials(const tinygltf::Model& gltfModel);
 
   void loadNode(Node* parent, const tinygltf::Node& node, uint32_t nodeIndex,
@@ -372,7 +374,10 @@ class Model {
 
   Dimensions dimensions;
 
+  // Neutral stand-ins for textures a material does not have.
   std::unique_ptr<Texture> emptyTexture;
+  std::unique_ptr<Texture> whiteTexture;
+  std::unique_ptr<Texture> flatNormalTexture;
   // NOTE: not test yet.
   bool metallicRoughnessWorkflow = true;
   bool buffersBound = false;

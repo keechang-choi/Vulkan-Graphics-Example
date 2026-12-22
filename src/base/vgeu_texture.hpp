@@ -20,6 +20,7 @@ https://github.com/SaschaWillems/Vulkan/blob/master/base/VulkanTexture.h
 #include <Vulkan-Hpp/vulkan/vulkan_raii.hpp>
 
 // std
+#include <array>
 #include <memory>
 
 namespace vgeu {
@@ -36,16 +37,18 @@ class Texture {
   vk::raii::Sampler sampler = nullptr;
 
   Texture() = default;
-  // empty texture
+  // 1x1 texture of a single color
   Texture(const vk::raii::Device& device, VmaAllocator allocator,
           const vk::raii::Queue& transferQueue,
-          const vk::raii::CommandPool& commandPool);
+          const vk::raii::CommandPool& commandPool,
+          std::array<uint8_t, 4> rgba);
 
   void generateMipmaps(const vk::raii::CommandBuffer& cmdBuffer);
-  void createEmptyTexture(const vk::raii::Device& device,
+  void createSolidTexture(const vk::raii::Device& device,
                           VmaAllocator allocator,
                           const vk::raii::Queue& transferQueue,
-                          const vk::raii::CommandPool& commandPool);
+                          const vk::raii::CommandPool& commandPool,
+                          std::array<uint8_t, 4> rgba);
   // NOTE: use mipLevels
   void createSampler(const vk::raii::Device& device);
   // NOTE: used at the end of fromglTFImage()
