@@ -45,7 +45,11 @@ UIOverlay::UIOverlay(const vk::raii::Device& device, GLFWwindow* window,
   ImGui::CreateContext();
   // TODO: check install_callbakcs?
   usesGlfw = window != nullptr;
-  if (usesGlfw) ImGui_ImplGlfw_InitForVulkan(window, true);
+  if (usesGlfw) {
+    ImGui_ImplGlfw_InitForVulkan(window, true);
+  } else {
+    ImGui::GetIO().IniFilename = nullptr;  // no layout to keep
+  }
 
   ImGui_ImplVulkan_InitInfo initInfo{};
   initInfo.Instance = static_cast<VkInstance>(*instance);

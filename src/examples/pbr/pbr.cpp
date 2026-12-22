@@ -21,6 +21,15 @@ VgeExample::~VgeExample() {}
 
 void VgeExample::setupCommandLineParser(CLI::App& app) {
   VgeBase::setupCommandLineParser(app);
+  app.add_option("--spheres", opts.useSpheres, "Spheres instead of helmets");
+  app.add_option("--material", opts.useMaterial, "Textured spheres");
+  app.add_option("--ibl", opts.useIBL, "Image-based lighting");
+  app.add_option("--jitter", opts.useJitter, "Jitter in the IBL filtering");
+  app.add_option("--directional", opts.useDirectionalLight,
+                 "Directional light instead of the orbiting lights");
+  app.add_option("--debug-views", opts.showDebugViews, "G-buffer thumbnails");
+  app.add_option("--target", opts.debugDisplayTarget,
+                 "G-buffer target of the main view (0: composition)");
 }
 
 void VgeExample::setOptions(const std::optional<Options>& opts) {

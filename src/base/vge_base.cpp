@@ -159,8 +159,7 @@ void VgeBase::prepare() {
   if (settings.overlay) {
     uiOverlay = std::make_unique<vgeu::UIOverlay>(
         device, headless ? nullptr : vgeuWindow->getGLFWwindow(), instance,
-        queue, physicalDevice,
-        renderPass, pipelineCache, commandPool,
+        queue, physicalDevice, renderPass, pipelineCache, commandPool,
         std::max(2u, MAX_CONCURRENT_FRAMES));
     uiOverlay->setVisible(showUi.value_or(!headless));
   }
@@ -175,6 +174,11 @@ void VgeBase::renderLoop() {
   viewerTransform.translation = camera.getPosition();
   viewerTransform.rotation = camera.getRotationYXZ();
 
+  // Reported average: without the slower first frames and without the last one,
+  // which may write the screenshot.
+  const uint32_t warmUpFrames = maxFrames ? std::min(*maxFrames / 4, 30u) : 0;
+  auto measureStart = std::chrono::high_resolution_clock::now();
+  auto measureEnd = measureStart;
   while (!vgeuWindow->shouldClose()) {
     glfwPollEvents();
     auto tStart = std::chrono::high_resolution_clock::now();
@@ -224,9 +228,18 @@ void VgeBase::renderLoop() {
       lastTimestamp = tEnd;
     }
     tPrevEnd = tEnd;
+    if (submittedFrames == warmUpFrames) measureStart = tEnd;
+    if (maxFrames && submittedFrames + 1 == *maxFrames) measureEnd = tEnd;
     if (maxFrames && submittedFrames >= *maxFrames) break;
   }
   device.waitIdle();
+  if (maxFrames && submittedFrames > warmUpFrames + 1) {
+    const std::chrono::duration<double, std::milli> elapsed =
+        measureEnd - measureStart;
+    const uint32_t measured = submittedFrames - warmUpFrames - 1;
+    std::cout << "Average frame time: " << elapsed.count() / measured
+              << " ms over " << measured << " frames" << std::endl;
+  }
 }
 
 std::unique_ptr<vgeu::SwapChainData> VgeBase::createSwapChain() {
@@ -234,9 +247,8 @@ std::unique_ptr<vgeu::SwapChainData> VgeBase::createSwapChain() {
   const vk::ImageUsageFlags usage = vk::ImageUsageFlagBits::eColorAttachment |
                                     vk::ImageUsageFlagBits::eTransferSrc;
   if (headless) {
-    return std::make_unique<vgeu::SwapChainData>(physicalDevice, device, extent,
-                                                 usage,
-                                                 MAX_CONCURRENT_FRAMES + 1);
+    return std::make_unique<vgeu::SwapChainData>(
+        physicalDevice, device, extent, usage, MAX_CONCURRENT_FRAMES + 1);
   }
   return std::make_unique<vgeu::SwapChainData>(
       physicalDevice, device, surface, extent, usage,
@@ -301,9 +313,8 @@ void VgeBase::prepareFrame() {
   if (headless) {
     // Stands in for the acquire, which signals this semaphore.
     currentImageIndex = submittedFrames % swapChainData->images.size();
-    queue.submit(vk::SubmitInfo(
-        nullptr, nullptr, nullptr,
-        *presentCompleteSemaphores[currentFrameIndex]));
+    queue.submit(vk::SubmitInfo(nullptr, nullptr, nullptr,
+                                *presentCompleteSemaphores[currentFrameIndex]));
     return;
   }
   // NOTE: eErrorOutOfDateKHR raise exceptions in vulkan-hpp
@@ -384,8 +395,6 @@ void VgeBase::buildCommandBuffers() {}
 void VgeBase::updateUIOverlay() {
   if (!settings.overlay) return;
   uiOverlay->newFrame(width, height, fixedDt.value_or(1.f / 60.f));
-  // demo for test
-  ImGui::ShowDemoWindow();
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
   ImGui::SetNextWindowPos(
       ImVec2(10 * uiOverlay->getScale(), 10 * uiOverlay->getScale()));
@@ -416,12 +425,8 @@ void VgeBase::drawUI(const vk::raii::CommandBuffer& commandBuffer) {
 
 void VgeBase::onUpdateUIOverlay() {}
 
-std::string VgeBase::getShadersPath() {
-  return VGE_SHADERS_DIR;
-}
-std::string VgeBase::getAssetsPath() {
-  return VGE_ASSETS_DIR;
-}
+std::string VgeBase::getShadersPath() { return VGE_SHADERS_DIR; }
+std::string VgeBase::getAssetsPath() { return VGE_ASSETS_DIR; }
 
 void VgeBase::setupCommandLineParser(CLI::App& app) {
   // dummy flag for empty arg "",
