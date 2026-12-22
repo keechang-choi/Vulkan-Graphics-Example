@@ -786,6 +786,8 @@ void VgeExample::setupDescriptors() {
                                             *offScreenUboDescriptorSetLayout);
     descriptorSets.offScreenUboDescriptorSets.reserve(MAX_CONCURRENT_FRAMES);
     std::vector<vk::DescriptorBufferInfo> bufInfos;
+    // writes keep pointers into bufInfos, so it must not reallocate.
+    bufInfos.reserve(MAX_CONCURRENT_FRAMES);
     std::vector<vk::WriteDescriptorSet> writes;
     for (int i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
       descriptorSets.offScreenUboDescriptorSets.push_back(
@@ -804,6 +806,8 @@ void VgeExample::setupDescriptors() {
                                             *dynamicUboDescriptorSetLayout);
     descriptorSets.dynamicUboDescriptorSets.reserve(MAX_CONCURRENT_FRAMES);
     std::vector<vk::DescriptorBufferInfo> bufInfos;
+    // writes keep pointers into bufInfos, so it must not reallocate.
+    bufInfos.reserve(MAX_CONCURRENT_FRAMES);
     std::vector<vk::WriteDescriptorSet> writes;
     for (int i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
       descriptorSets.dynamicUboDescriptorSets.push_back(
@@ -824,6 +828,8 @@ void VgeExample::setupDescriptors() {
                                             *spriteLightDescriptorSetLayout);
     descriptorSets.sprite.reserve(MAX_CONCURRENT_FRAMES);
     std::vector<vk::DescriptorBufferInfo> bufInfos;
+    // writes keep pointers into bufInfos, so it must not reallocate.
+    bufInfos.reserve(MAX_CONCURRENT_FRAMES);
     std::vector<vk::WriteDescriptorSet> writes;
     for (int i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
       descriptorSets.sprite.push_back(

@@ -2361,7 +2361,8 @@ void VgeExample::readGpuTimers() {
   if (result != vk::Result::eSuccess) return;
   const double toMs =
       physicalDevice.getProperties().limits.timestampPeriod * 1e-6;
-  auto ms = [&](GpuStamp a, GpuStamp b) {
+  // C++17 lambdas cannot capture a structured binding directly.
+  auto ms = [&, &t = t](GpuStamp a, GpuStamp b) {
     return static_cast<float>(static_cast<double>(t[b] - t[a]) * toMs);
   };
   gpuMs.grid = ms(kStampSubstep, kStampGrid);
