@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Anisotropic surface reconstruction (Yu & Turk 2013), once per frame after the
+// last substep. Drawing a fluid as equal spheres always looks like a pile of
+// beads. Instead each particle becomes an ellipsoid stretched along its local
+// neighbourhood: flat on a puddle, elongated along a thread, round when alone.
+// Its centre is also pulled toward the neighbourhood mean to even out noise.
+// Only render data is written (predict.xyz, shapeA/B); pos is left untouched.
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 3) readonly buffer CellStart {
+  uint cellStart[];
+};
+layout(std430, set = 0, binding = 5) readonly buffer SortedIds {
+  uint sortedIds[];
+};
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+const float kCenterSmooth = 0.8;
+const float kMaxStretch = 3.0;    // longest / shortest axis
+// With few neighbours the covariance is meaningless, so the shape fades to a
+// sphere. Faded, not switched, and measured by the kernel weight, not a count:
+// otherwise particles at the edge of the liquid flicker between two shapes as
+// neighbours come and go.
+const float kSphereBelow = 2.0;   // sum of weights, the particle itself = 1
+const float kEllipsoidAbove = 5.0;
+
+// Eigen-decomposition of a symmetric 3x3 matrix by cyclic Jacobi rotations.
+void eigenSym(inout mat3 a, out mat3 v) {
+  v = mat3(1.0);
+  for (int sweep = 0; sweep < 4; sweep++)
+    for (int k = 0; k < 3; k++) {
+      int i = (k == 2) ? 1 : 0;
+      int j = (k == 0) ? 1 : 2;
+      if (abs(a[i][j]) < 1e-12) continue;
+      float th = (a[j][j] - a[i][i]) / (2.0 * a[i][j]);
+      float t = (th >= 0.0 ? 1.0 : -1.0) / (abs(th) + sqrt(th * th + 1.0));
+      float c = 1.0 / sqrt(t * t + 1.0);
+      float s = t * c;
+      mat3 r = mat3(1.0);
+      r[i][i] = c;
+      r[j][j] = c;
+      r[j][i] = s;
+      r[i][j] = -s;
+      a = transpose(r) * a * r;
+      v = v * r;
+    }
+}
+
+void main() {
+  uint k = gl_GlobalInvocationID.x;
+  if (k >= liveCount[0]) return;
+  uint i = sortedIds[k];
+  vec3 xi = sx[k].xyz;  // the final solver position == pos
+  ivec3 ci = cellCoord(xi);
+
+  // Moments relative to xi (keeps the covariance well conditioned).
+  float wSum = 0.0;
+  vec3 mean = vec3(0.0);
+  mat3 cov = mat3(0.0);
+  FOR_NEIGHBOURS(xi, ci, j) {
+    vec3 d = sx[j].xyz - xi;
+    float q = length(d) / u.h;
+    if (q >= 1.0) continue;
+    float w = 1.0 - q * q * q;
+    wSum += w;
+    mean += w * d;
+    cov += w * outerProduct(d, d);
+  }
+
+  vec3 center = xi;
+  mat3 shape = mat3(1.0);  // unit sphere; scaled by the render radius on draw
+  float trust = smoothstep(kSphereBelow, kEllipsoidAbove, wSum);
+  if (trust > 0.0) {
+    mean /= wSum;
+    cov = cov / wSum - outerProduct(mean, mean);
+    // Against the tub the neighbourhood is one-sided: do not pull the surface off
+    // the wall or the floor.
+    float tubRho;
+    vec3 tubGrad, towards;
+    tubBoundary(xi, tubRho, tubGrad, towards);
+    center = xi + trust * kCenterSmooth * keepOnWalls(mean, towards);
+    mat3 v;
+    eigenSym(cov, v);
+    vec3 s = sqrt(max(vec3(cov[0][0], cov[1][1], cov[2][2]), 0.0));
+    s = max(s, max(max(s.x, max(s.y, s.z)) / kMaxStretch, 1e-5));
+    // A sheet that spreads thinner than one layer at rest spacing would show
+    // holes between its particles: widen them along the sheet and flatten them.
+    // kSheet = sum of weights in a flat layer at rest spacing.
+    const float kSheet = 11.0;
+    float widen = clamp(sqrt(kSheet / wSum), 1.0, 1.6);
+    s *= mix(vec3(1.0), vec3(widen), s / max(s.x, max(s.y, s.z)));
+    s /= pow(s.x * s.y * s.z, 1.0 / 3.0);  // keep the volume
+    s *= mix(1.0, widen, 0.5);
+    s = mix(vec3(1.0), s, trust);
+    shape = v * mat3(s.x * s.x, 0, 0, 0, s.y * s.y, 0, 0, 0, s.z * s.z) *
+            transpose(v);
+  }
+  p[i].predict = vec4(center, 0.0);
+  p[i].shapeA = vec4(shape[0][0], shape[0][1], shape[0][2], shape[1][1]);
+  p[i].shapeB = vec2(shape[1][2], shape[2][2]);
+}

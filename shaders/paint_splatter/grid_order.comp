@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Order every cell's list by particle id. grid_scatter fills the cells in
+// atomic order and compaction shuffles the slots, both of which vary from run
+// to run; float sums depend on that order, and the fluid amplifies the
+// difference. With a fixed order the same steps always give the same result.
+// Each particle just counts the smaller ids in its (small) cell.
+
+layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 3) readonly buffer CellStart {
+  uint cellStart[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer SortedIds {
+  uint sortedIds[];
+};
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+layout(std430, set = 0, binding = 6) readonly buffer CellList {
+  uint cellList[];
+};
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= liveCount[0]) return;
+  uint cell = cellIndex(cellCoord(p[i].predict.xyz));
+  uint first = cellStart[cell];
+  uint last = cellStart[cell + 1u];
+  uint id = p[i].id;
+  uint rank = 0u;
+  for (uint k = first; k < last; k++) rank += uint(p[cellList[k]].id < id);
+  sortedIds[first + rank] = i;
+  sx[first + rank] = vec4(p[i].predict.xyz, 0.0);
+}

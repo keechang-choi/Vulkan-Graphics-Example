@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+layout(std430, set = 0, binding = 6) buffer DeltaP { vec4 deltaP[]; };
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= liveCount[0]) return;
+  // Jacobi update: all delta_p were computed against the same iteration's x*.
+  precise vec3 x = sx[i].xyz + deltaP[i].xyz;
+  sx[i].xyz = x;
+}

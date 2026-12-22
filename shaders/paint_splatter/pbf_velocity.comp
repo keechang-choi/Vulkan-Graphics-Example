@@ -1,0 +1,37 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Velocity recovery, split out of pbf_finalize: v = (x* - x) / dt.
+// finalize averages NEIGHBOUR velocities (XSPH) while it commits its own, so
+// doing both in one dispatch reads neighbours that may or may not have been
+// updated yet (a data race -> particle-order-dependent jitter). This pass
+// stores every recovered velocity (plus a colour snapshot for the pigment
+// diffusion) in deltaP, free once the solve is done; finalize then reads only that and writes only its own particle.
+
+layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle p[]; };
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+layout(std430, set = 0, binding = 5) readonly buffer SortedIds { uint sortedIds[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer Snapshot {
+  uvec4 snap[];  // xyz = velocity bits, w = packed colour
+};
+
+uint packColor(vec3 c) {
+  uvec3 q = uvec3(clamp(c, 0.0, 1.0) * vec3(2047.0, 2047.0, 1023.0) + 0.5);
+  return q.x | (q.y << 11) | (q.z << 22);
+}
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint k = gl_GlobalInvocationID.x;
+  if (k >= liveCount[0]) return;
+  uint i = sortedIds[k];
+  precise vec3 v = (sx[k].xyz - p[i].pos.xyz) / u.dt;
+  snap[k] = uvec4(floatBitsToUint(v), packColor(p[i].color.rgb));
+}

@@ -1,0 +1,84 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Deposit pass: every particle near the canvas floor accumulates a per-channel
+// mixing quantity into the 4 r32ui accumulator images via imageAtomicAdd (all
+// modes accumulate ADDITIVELY -> order-independent, no flicker). resolve.comp
+// converts the accumulators into the RGBA8 canvas. Dispatched on the GRAPHICS
+// queue (the accumulator/canvas images are graphics-owned), after the
+// compute->graphics acquire of the particle buffer and before resolve.
+// Read-only on the particles.
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+// Accumulators (binding 8 canvas is written only by resolve.comp now):
+//   11/12/13 = per-RGB-channel sum of (channelQuantity * weight)
+//   14       = sum of weight (coverage)
+layout(set = 0, binding = 11, r32ui) uniform uimage2D densityR;
+layout(set = 0, binding = 12, r32ui) uniform uimage2D densityG;
+layout(set = 0, binding = 13, r32ui) uniform uimage2D densityB;
+layout(set = 0, binding = 14, r32ui) uniform uimage2D wSum;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= u.count) return;
+  vec3 x = p[i].pos.xyz;
+  // Floor is the X-Z plane at y=0; particles approach from below (y<0). Deposit
+  // only when within depositHeight of the floor.
+  if (x.y < -u.depositHeight) return;
+
+  // World (x,z) -> canvas UV in [0,1] over the domain footprint.
+  vec2 uv = vec2((x.x - u.cmin.x) / (u.cmax.x - u.cmin.x),
+                 (x.z - u.cmin.z) / (u.cmax.z - u.cmin.z));
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
+
+  ivec2 size = imageSize(densityR);
+  ivec2 center = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+
+  // Stamp a small disk so a sparse particle still leaves a visible mark. Radius
+  // = depositRadius (world units) converted to texels (clamped to a sane range).
+  float texelWorld = (u.cmax.x - u.cmin.x) / float(size.x);
+  int rad = clamp(int(u.depositRadius / texelWorld), 1, 48);
+
+  // Per-channel accumulant depends on the mixing model (resolve.comp inverts
+  // it):
+  //   0 additive    : reflectance            (resolve: weighted average)
+  //   1 subtractive : optical density -ln(c) (resolve: exp(-sum), glazing)
+  //   2 Kubelka-Munk: K/S = (1-c)^2/(2c)      (resolve: weighted avg -> masstone)
+  const float EPS = 1.0 / 255.0;
+  vec3 chan;
+  if (u.mixMode == 0) {
+    chan = clamp(p[i].color.rgb, vec3(0.0), vec3(1.0));  // reflectance
+  } else if (u.mixMode == 1) {
+    chan = -log(clamp(p[i].color.rgb, vec3(EPS), vec3(1.0)));  // density
+  } else {
+    vec3 ck = clamp(p[i].color.rgb, vec3(u.ksFloor), vec3(0.99));  // KM floor
+    chan = (1.0 - ck) * (1.0 - ck) / (2.0 * ck);                  // K/S
+  }
+  // A particle hands over its paint as it dries: depositStrength is the TOTAL
+  // over its life, spread by the wetness lost this frame. So the drying rate
+  // changes how fast a mark appears, not how much paint it holds, and paint that
+  // never dries (dryRate = 0) stays liquid instead of accumulating forever.
+  // The solver sums it per substep, so a particle that dries up mid-frame still
+  // leaves everything it held.
+  float lost = p[i].spent;
+  if (lost <= 0.0 || !stampsIn(u.frame, p[i].id, p[i].pos.w)) return;
+  float wBase = max(p[i].color.a * u.depositStrength, 0.0) * lost;
+  int r2max = rad * rad;
+  for (int dy = -rad; dy <= rad; dy++) {
+    for (int dx = -rad; dx <= rad; dx++) {
+      int r2 = dx * dx + dy * dy;
+      if (r2 > r2max) continue;
+      ivec2 texel = clamp(center + ivec2(dx, dy), ivec2(0), size - 1);
+      // Smooth center->edge falloff so the disk has a soft edge.
+      float fr = clamp(1.0 - sqrt(float(r2)) / float(rad), 0.0, 1.0);
+      float w = wBase * (fr * fr * (3.0 - 2.0 * fr));  // smoothstep
+      vec3 add = chan * (w * u.densityScale);
+      imageAtomicAdd(densityR, texel, uint(add.r));
+      imageAtomicAdd(densityG, texel, uint(add.g));
+      imageAtomicAdd(densityB, texel, uint(add.b));
+      imageAtomicAdd(wSum, texel, uint(w * u.densityScale));
+    }
+  }
+}

@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// M8: per-substep force integration (split out of pbf_predict so substeps work).
+// Runs at the START of every substep over the already-compacted cur buffer:
+// apply gravity (+Y = down on screen) and predict x* = x + v*dt. With N
+// substeps and dt = frameDt/N, the total gravity impulse per frame is N*g*dt =
+// g*frameDt regardless of N (so substepping no longer weakens gravity). The
+// solver then resolves constraints/collision against predict; finalize commits
+// v = (predict - pos)/dt and pos = predict, so the next substep integrates from
+// the updated position. Guards on liveCount[0] (binding 9) like every PBF pass.
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= liveCount[0]) return;
+  precise vec3 v = p[i].vel.xyz + vec3(0.0, u.gravity, 0.0) * u.dt;
+  p[i].vel.xyz = v;  // keep vel.w (density ratio, set by finalize)
+  precise vec3 x = p[i].pos.xyz + v * u.dt;
+  p[i].predict = vec4(x, 0.0);
+}

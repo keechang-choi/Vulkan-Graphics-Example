@@ -1,0 +1,122 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Emit pass (M5 + M6-C-2): spawn one droplet burst into the particle SSBO.
+// Since compaction landed (M6-C-2) the live count is a GPU value (binding 9 =
+// liveCount), so each spawned particle reserves its slot with an atomicAdd
+// instead of a host-computed baseIndex. This runs AFTER pbf_predict compacts
+// the survivors to the front, so new particles append right after them. The
+// film a scene can start with comes from here too.
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 9) buffer LiveCount { uint liveCount[]; };
+
+layout(push_constant) uniform Push {
+  vec4 originRadius;  // xyz = spoid origin (y<0); w = ball radius,
+                      // or the layer spacing of a film
+  vec4 velConc;       // xyz = initial velocity (+Y = down on screen), w = conc
+  vec4 color;         // rgb = paint color, a unused
+  uint mode;          // 1 = ball or stream,
+                      // 2 = film (velConc.xy = particles along x and z)
+  uint count;         // number of particles in this burst
+  uint seed;          // rng seed (varies per burst)
+  uint stream;        // 1 = emitted continuously over the substep, 0 = burst
+  vec3 segPrev;       // ball sweep START (xyz); == origin for a static burst,
+                      // = previous hole pos for a moving stream (M8)
+  uint firstId;       // id of particle 0 of this burst
+}
+pc;
+
+// hash-based RNG (PCG-style integer hash) for per-particle jitter.
+uint hash(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352dU;
+  x ^= x >> 15;
+  x *= 0x846ca68bU;
+  x ^= x >> 16;
+  return x;
+}
+float rnd(uint n) {
+  return float(hash(n) & 0x00ffffffU) / float(0x01000000);
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.count) return;
+  // A wet film covering the whole canvas, `count` particles in layers.
+  vec3 filmPos = vec3(0.0);
+  if (pc.mode == 2u) {
+    vec2 size = u.cmax.xz - u.cmin.xz;
+    uvec2 n = uvec2(pc.velConc.xy);
+    uvec3 c = uvec3(i % n.x, i / (n.x * n.y), (i / n.x) % n.y);
+    uint r = pc.seed + i * 9781u;
+    precise vec3 q = vec3(c) + 0.5 +
+                     0.2 * (vec3(rnd(r), rnd(r + 1u), rnd(r + 2u)) - 0.5);
+    precise vec2 xz = u.cmin.xz + q.xz * size / vec2(n);
+    filmPos = vec3(xz.x, u.cmax.y - q.y * pc.originRadius.w, xz.y);
+    if (u.confineToCanvas > 0.5 && !insideTub(filmPos.xz)) return;
+  }
+  // Reserve a packed slot after the compacted survivors via the shared atomic.
+  uint idx = atomicAdd(liveCount[0], 1u);
+  if (idx >= kMaxParticles) return;  // pool full -> drop this particle
+
+  uint s = pc.seed + i * 9781u;
+  precise vec3 x;
+  precise vec3 v = pc.velConc.xyz;
+  if (pc.mode == 2u) {
+    x = filmPos;
+    v = vec3(0.0);
+  } else {
+    // Even ball: concentric Fibonacci shells one spacing apart, each holding one
+    // point per spacing^2. Random points overlap, and the drop would burst in
+    // the air before it lands.
+    precise float R = pc.originRadius.w;
+    float n = float(max(pc.count, 1u));
+    precise float gap = R / pow(3.0 * n / 12.5663706, 1.0 / 3.0);
+    float left = float(i) + 0.5;
+    float shell = 0.0, onShell = 1.0;
+    for (int k = 0; k < 256; k++) {
+      shell = (float(k) + 0.5) * gap;
+      onShell = max(1.0, floor(12.5663706 * (float(k) + 0.5) * (float(k) + 0.5) + 0.5));
+      if (left < onShell) break;
+      left -= onShell;
+    }
+    precise float ct = 1.0 - 2.0 * left / onShell;
+    precise float st = sqrt(max(0.0, 1.0 - ct * ct));
+    // Golden angle; the shell term keeps neighbouring shells out of step.
+    precise float ph = 2.3999632 * left + 1.7 * shell / gap;
+    precise vec3 dir = vec3(st * cos(ph), ct, st * sin(ph));
+    precise float r = shell;
+    // Sweep the ball centre along [segPrev -> origin] (this frame's hole motion)
+    // so a fast-moving stream lays a CONTINUOUS ribbon instead of one clump per
+    // frame. For a static burst segPrev == origin, so t collapses to a point.
+    precise float t = (float(i) + rnd(s + 3u)) / float(max(pc.count, 1u));
+    precise vec3 center = mix(pc.segPrev, pc.originRadius.xyz, t);
+    x = center + dir * r;
+    // A stream leaves the nozzle over the WHOLE substep: particles emitted early
+    // have already been falling. Without this all of them start at the nozzle
+    // at once and the stream is lumpy.
+    if (pc.stream == 1u) {
+      // Random points clump, and clumps burst apart as soon as the solver sees
+      // them: the stream becomes a spray. Fill the hole evenly instead: R2
+      // sequence over the disc, continued from substep to substep by the id.
+      uvec2 q = (pc.firstId + i) * uvec2(3242174889u, 2447445414u);
+      vec2 e = vec2(q >> 8) / 16777216.0;
+      float ang = 6.2831853 * e.y;
+      t = (float(i) + 0.5) / float(pc.count);
+      x = mix(pc.segPrev, pc.originRadius.xyz, t) +
+          R * sqrt(e.x) * vec3(cos(ang), 0.0, sin(ang));
+      precise float age = (1.0 - t) * u.dt;
+      x += v * age + vec3(0.0, 0.5 * u.gravity * age * age, 0.0);
+      v.y += u.gravity * age;
+    }
+  }
+  p[idx].pos = vec4(x, 1.0);
+  p[idx].vel = vec4(v, 1.0);  // w = wetness = 1 (consumed in M6)
+  p[idx].predict = vec4(x, 0.0);
+  p[idx].spent = 0.0;
+  p[idx].id = pc.firstId + i;
+  p[idx].color = vec4(pc.color.rgb, pc.velConc.w);  // a = concentration
+}

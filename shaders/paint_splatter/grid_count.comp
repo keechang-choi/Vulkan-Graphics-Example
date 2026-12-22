@@ -1,0 +1,18 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 2) buffer CellCount { uint cellCount[]; };
+// M6-C-2: live count (compacted) -> only [0, liveCount) are valid particles.
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= liveCount[0]) return;
+  uint cell = cellIndex(cellCoord(p[i].predict.xyz));
+  atomicAdd(cellCount[cell], 1u);
+}

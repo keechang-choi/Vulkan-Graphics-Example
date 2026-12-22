@@ -1,0 +1,89 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Resolve pass: convert the per-channel mixing accumulators into a displayable
+// reflectance and write the RGBA8 canvas. Three order-independent models,
+// selected by u.mixMode (deposit.comp accumulated the matching quantity):
+//   0 additive    : weighted average of paint reflectance (light-mixing-like).
+//   1 subtractive : reflectance = exp(-D), D = sum of optical density (glazing).
+//   2 Kubelka-Munk: weighted average of K/S -> masstone reflectance, never black.
+//
+// Wet->dry settle (u.paintSetRate, common to all modes): each frame a fraction
+// of the WET colour is baked onto a persistent DRY layer (coverage-proportional
+// cover) and the same fraction is decayed out of the accumulators, so older
+// paint stops mixing and new strokes COVER it. paintSetRate==0 reproduces the
+// pure-mixing behaviour (dry layer stays white, accumulators are never decayed).
+//
+// Runs on the GRAPHICS queue right after deposit, before the render pass samples
+// canvasImg.
+
+layout(set = 0, binding = 8, rgba8) uniform image2D canvasImg;
+layout(set = 0, binding = 11, r32ui) uniform uimage2D densityR;
+layout(set = 0, binding = 12, r32ui) uniform uimage2D densityG;
+layout(set = 0, binding = 13, r32ui) uniform uimage2D densityB;
+layout(set = 0, binding = 14, r32ui) uniform uimage2D wSum;
+layout(set = 0, binding = 15, rgba8) uniform image2D dryCanvas;
+
+// Opacity from the accumulated weight. The stamps are wide, soft kernels, so
+// their sum is a smooth field; extracting a contour from it (like a metaball
+// surface) gives one continuous outline instead of a union of visible discs. Inside it,
+// coverageK turns the amount of paint into opacity (thin layers stay sheer).
+float coverage(float wS) {
+  return smoothstep(0.02, 0.10, wS) * (1.0 - exp(-u.coverageK * wS));
+}
+
+// Mode-specific wet colour from accumulated quantity `a` (already /scale) and
+// weight `wS`. Returns reflectance; coverage handled by the caller.
+vec3 wetColor(vec3 a, float wS) {
+  if (u.mixMode == 1) {
+    return exp(-min(a, vec3(u.maxDensity)));  // subtractive density glazing
+  }
+  if (wS <= 1e-6) return vec3(1.0);
+  if (u.mixMode == 0) return clamp(a / wS, 0.0, 1.0);  // additive: avg reflect
+  vec3 ks = a / wS;                                    // Kubelka-Munk K/S
+  return clamp(1.0 + ks - sqrt(ks * ks + 2.0 * ks), 0.0, 1.0);
+}
+
+void main() {
+  ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = imageSize(canvasImg);
+  if (texel.x >= size.x || texel.y >= size.y) return;
+
+  uint rawR = imageLoad(densityR, texel).r;
+  uint rawG = imageLoad(densityG, texel).r;
+  uint rawB = imageLoad(densityB, texel).r;
+  uint rawW = imageLoad(wSum, texel).r;
+  float scale = max(u.densityScale, 1.0);
+  vec3 a = vec3(float(rawR), float(rawG), float(rawB)) / scale;
+  float wS = float(rawW) / scale;
+
+  vec3 cWet = wetColor(a, wS);
+  float aWet = coverage(wS);
+
+  vec3 cDry = imageLoad(dryCanvas, texel).rgb;
+  float settle = 1.0 - exp(-u.paintSetRate * u.frameDt);  // 0 when rate 0
+
+  // Bake the settled fraction onto the dry layer (cover) and decay it out of the
+  // accumulators so it stops participating in the wet mix. Skipped when disabled
+  // so paintSetRate==0 is byte-identical to the pure-mixing path (no RMW races).
+  if (settle > 0.0) {
+    cDry = mix(cDry, cWet, aWet * settle);
+    imageStore(dryCanvas, texel, vec4(cDry, 1.0));
+    float keep = 1.0 - settle;
+    imageStore(densityR, texel, uvec4(uint(float(rawR) * keep), 0, 0, 0));
+    imageStore(densityG, texel, uvec4(uint(float(rawG) * keep), 0, 0, 0));
+    imageStore(densityB, texel, uvec4(uint(float(rawB) * keep), 0, 0, 0));
+    imageStore(wSum, texel, uvec4(uint(float(rawW) * keep), 0, 0, 0));
+    // Remaining (un-settled) wet paint for the display composite.
+    float wSd = wS * keep;
+    aWet = coverage(wSd);
+    if (u.mixMode == 1) cWet = wetColor(a * keep, wSd);  // density scales; ratio
+                                                         // (modes 0/2) unchanged
+  }
+
+  // Display = remaining wet paint over the dry layer (white paper if untouched).
+  vec3 rgb = mix(cDry, cWet, aWet);
+  imageStore(canvasImg, texel, vec4(clamp(rgb, 0.0, 1.0), 1.0));
+}

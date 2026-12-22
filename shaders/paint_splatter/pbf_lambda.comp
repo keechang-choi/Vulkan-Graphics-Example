@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+layout(std430, set = 0, binding = 3) buffer CellStart { uint cellStart[]; };
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= liveCount[0]) return;
+  precise vec3 xi = sx[i].xyz;
+  bool outside = spilled(xi);
+  ivec3 ci = cellCoord(xi);
+
+  precise float rho = 0.0;
+  precise vec3 gradCi = vec3(0.0);   // grad of C_i w.r.t. particle i
+  precise float sumGradC2 = 0.0;     // sum over neighbors j of |grad_j C_i|^2
+  precise float invRho0 = 1.0 / u.rho0;
+
+  FOR_NEIGHBOURS(xi, ci, j) {
+    precise vec3 rij = xi - sx[j].xyz;
+    precise float r2 = dot(rij, rij);
+    if (r2 >= u.h * u.h) continue;
+    if (outside && !spilled(sx[j].xyz)) continue;
+    rho += poly6(r2);
+    if (j != i) {
+      precise float r = sqrt(max(r2, 1e-12));
+      precise vec3 grad = spikyGrad(rij, r) * invRho0;
+      gradCi += grad;
+      sumGradC2 += dot(grad, grad);
+    }
+  }
+
+  float tubRho;
+  vec3 tubGrad, towards;
+  tubBoundary(xi, tubRho, tubGrad, towards);
+  rho += u.rho0 * tubRho;
+  gradCi += tubGrad;
+  sumGradC2 += dot(gradCi, gradCi);
+  // Bounded signed constraint (M8): allow a BOUNDED negative C so under-dense
+  // (stretched) particles are pulled back toward rest density = in-flight
+  // cohesion, while the -cohesionFloor clamp caps the attractive pull so a
+  // perpetually under-dense sub-monolayer cannot run away (the M4 explosion).
+  // cohesionFloor==0 reduces to the old compression-only behaviour (no
+  // cohesion). Over-dense (C>0) still repels -> incompressible impact rebound
+  // (crown). scorr (surface tension) stays a secondary surface-sharpening term.
+  precise float C = max(rho * invRho0 - 1.0, -u.cohesionFloor);
+  precise float lambda = -C / (sumGradC2 + u.epsCFM);
+  sx[i].w = lambda;
+}

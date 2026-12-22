@@ -35,3 +35,11 @@ build/*
 scripts/imgui.ini
 scripts/output.txt
 scripts/error.txt
+bash.exe.stackdump
+*.spv
+screenshots/*
+.config
+run_err.txt
+run_out.txt
+build_output.txt
+.claude/settings.local.json

@@ -306,17 +306,20 @@ SwapChainData::SwapChainData(const vk::raii::PhysicalDevice& physicalDevice,
        vk::SurfaceTransformFlagBitsKHR::eIdentity)
           ? vk::SurfaceTransformFlagBitsKHR::eIdentity
           : surfaceCapabilities.currentTransform;
+  // Prefer eOpaque so the framebuffer alpha is ignored by the desktop
+  // compositor; otherwise low-alpha clear values produce a transparent
+  // window on platforms that report ePre/PostMultiplied as supported.
   vk::CompositeAlphaFlagBitsKHR compositeAlpha =
       (surfaceCapabilities.supportedCompositeAlpha &
-       vk::CompositeAlphaFlagBitsKHR::ePreMultiplied)
-          ? vk::CompositeAlphaFlagBitsKHR::ePreMultiplied
-      : (surfaceCapabilities.supportedCompositeAlpha &
-         vk::CompositeAlphaFlagBitsKHR::ePostMultiplied)
-          ? vk::CompositeAlphaFlagBitsKHR::ePostMultiplied
+       vk::CompositeAlphaFlagBitsKHR::eOpaque)
+          ? vk::CompositeAlphaFlagBitsKHR::eOpaque
       : (surfaceCapabilities.supportedCompositeAlpha &
          vk::CompositeAlphaFlagBitsKHR::eInherit)
           ? vk::CompositeAlphaFlagBitsKHR::eInherit
-          : vk::CompositeAlphaFlagBitsKHR::eOpaque;
+      : (surfaceCapabilities.supportedCompositeAlpha &
+         vk::CompositeAlphaFlagBitsKHR::ePostMultiplied)
+          ? vk::CompositeAlphaFlagBitsKHR::ePostMultiplied
+          : vk::CompositeAlphaFlagBitsKHR::ePreMultiplied;
   vk::PresentModeKHR presentMode =
       pickPresentMode(physicalDevice.getSurfacePresentModesKHR(*surface));
   // NOTE: min image count
@@ -566,7 +569,7 @@ vk::raii::ShaderModule createShaderModule(const vk::raii::Device& device,
 }
 
 void setImageLayout(const vk::raii::CommandBuffer& commandBuffer,
-                    vk::Image image,
+                    vk::Image image, vk::Format /*format*/,
                     vk::ImageSubresourceRange imageSubresourceRange,
                     vk::ImageLayout oldImageLayout,
                     vk::ImageLayout newImageLayout) {
@@ -581,6 +584,12 @@ void setImageLayout(const vk::raii::CommandBuffer& commandBuffer,
     case vk::ImageLayout::ePreinitialized:
       srcAccessMask = vk::AccessFlagBits::eHostWrite;
       break;
+    case vk::ImageLayout::eColorAttachmentOptimal:
+      srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite;
+      break;
+    case vk::ImageLayout::eShaderReadOnlyOptimal:
+      srcAccessMask = vk::AccessFlagBits::eShaderRead;
+      break;
     case vk::ImageLayout::eGeneral:  // srcAccessMask is empty
     case vk::ImageLayout::eUndefined:
       break;
@@ -594,6 +603,12 @@ void setImageLayout(const vk::raii::CommandBuffer& commandBuffer,
     case vk::ImageLayout::eGeneral:
     case vk::ImageLayout::ePreinitialized:
       srcStage = vk::PipelineStageFlagBits::eHost;
+      break;
+    case vk::ImageLayout::eColorAttachmentOptimal:
+      srcStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+      break;
+    case vk::ImageLayout::eShaderReadOnlyOptimal:
+      srcStage = vk::PipelineStageFlagBits::eFragmentShader;
       break;
     case vk::ImageLayout::eTransferSrcOptimal:
     case vk::ImageLayout::eTransferDstOptimal:
@@ -685,8 +700,8 @@ void setImageLayout(const vk::raii::CommandBuffer& commandBuffer,
 
   vk::ImageSubresourceRange imageSubresourceRange(aspectMask, baseMipLevel,
                                                   levelCount, 0, 1);
-  setImageLayout(commandBuffer, image, imageSubresourceRange, oldImageLayout,
-                 newImageLayout);
+  setImageLayout(commandBuffer, image, format, imageSubresourceRange,
+                 oldImageLayout, newImageLayout);
 }
 
 size_t padBufferSize(const vk::raii::PhysicalDevice physicalDevice,

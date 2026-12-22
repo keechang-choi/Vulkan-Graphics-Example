@@ -1,0 +1,145 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 3) buffer CellStart { uint cellStart[]; };
+layout(std430, set = 0, binding = 5) buffer SortedIds { uint sortedIds[]; };
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+// Recovered velocities of this substep, written by pbf_velocity (read-only here
+// so neighbour reads never race with this pass's own commits).
+layout(std430, set = 0, binding = 6) readonly buffer Snapshot { uvec4 snap[]; };
+
+vec3 velNew(uint i) { return uintBitsToFloat(snap[i].xyz); }
+vec3 colorNew(uint i) {
+  uint c = snap[i].w;
+  return vec3(c & 2047u, (c >> 11) & 2047u, c >> 22) /
+         vec3(2047.0, 2047.0, 1023.0);
+}
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+// Akinci 2013 cohesion spline, times h^3 * pi / 32 * 64 so its peak (r = h/2)
+// is 1: attracts at mid range, repels when very close. Pairwise-symmetric, so
+// it conserves momentum while pulling droplets and threads together.
+float cohesionKernel(float r) {
+  precise float q = r / u.h;
+  precise float a = (1.0 - q) * q;
+  precise float c = 64.0 * a * a * a;
+  precise float k = (q > 0.5) ? c : 2.0 * c - 1.0;
+  return k;
+}
+
+void main() {
+  uint k = gl_GlobalInvocationID.x;
+  // M6-C-2: the buffer is packed [0, liveCount) with live particles; the host
+  // dispatches/draws an UPPER BOUND (>= liveCount). Slots in [liveCount, bound)
+  // are stale leftovers from this buffer's previous life -- park them far
+  // offscreen so the point-draw clips them and deposit rejects them (uv out of
+  // range). Next frame's compaction reads only [0, prevLiveCount) so it never
+  // picks these up.
+  if (k >= liveCount[0]) {
+    p[k].pos = vec4(1e18);
+    p[k].predict = vec4(1e18);  // render centre
+    return;
+  }
+  uint i = sortedIds[k];  // particle; k and j index the cell order
+  precise vec3 xi = sx[k].xyz;
+  precise vec3 vi = velNew(k);
+  ivec3 ci = cellCoord(xi);
+
+  precise vec3 xsph = vec3(0.0);
+  precise vec3 cohesion = vec3(0.0);
+  precise vec3 mixed = vec3(0.0);
+  precise float mixedW = 0.0;
+  precise float rho = 0.0;
+  FOR_NEIGHBOURS(xi, ci, j) {
+    precise vec3 rij = xi - sx[j].xyz;
+    precise float r2 = dot(rij, rij);
+    if (r2 >= u.h * u.h) continue;
+    precise float w = poly6(r2);
+    rho += w;
+    if (j != k) {
+      xsph += (velNew(j) - vi) * w;
+      mixed += colorNew(j) * w;
+      mixedW += w;
+      precise float r = sqrt(r2);
+      if (r > 1e-6) cohesion -= cohesionKernel(r) * (rij / r);
+    }
+  }
+
+  // XSPH viscosity (Eq. 17). Normalize by rho0: sum poly6 over neighbors is
+  // ~rho0, so dividing makes this a proper density-weighted velocity average.
+  vi += u.xsphC * xsph / u.rho0;
+  // Paint wets the tub: a wall does not pull it back like a free surface does.
+  float tubRho;
+  vec3 tubGrad, towards;
+  tubBoundary(xi, tubRho, tubGrad, towards);
+  cohesion = keepOnWalls(cohesion, towards);
+  rho += u.rho0 * tubRho;
+  // Surface tension: net pull is ~0 inside the bulk and inward at the surface.
+  vi += u.surfaceTension * cohesion * u.dt;
+  // Global velocity drag: dissipate bulk kinetic energy (XSPH only damps
+  // relative velocity) so the fluid can settle into a pool instead of filling
+  // the domain ballistically.
+  vi *= max(0.0, 1.0 - u.velDamp * u.dt);
+  // Optional CFL velocity clamp (velClampFactor<=0 disables it). With enough
+  // substeps the velocity recovery v=(x*-x)/dt is already physical, so the
+  // clamp is unnecessary; it's kept only as a coarse safety net for large dt.
+  if (u.velClampFactor > 0.0) {
+    precise float maxSpeed = u.velClampFactor * u.h / u.dt;
+    precise float sp = length(vi);
+    if (sp > maxSpeed) vi *= maxSpeed / sp;
+  }
+  // Floor friction: paint sticks to the canvas, so sliding along it is damped.
+  bool onCanvas = xi.y <= u.cmax.y + 1e-3 && !offCanvas(xi.xz);
+  if (onCanvas && xi.y >= -0.5 * u.h) vi.xz *= exp(-u.floorFriction * u.dt);
+  // Spilled paint clings to the outside of the tub and creeps down it. In free
+  // fall the film would thin out and tear into drops at once.
+  if (xi.y < u.cmax.y && spilled(xi)) {
+    vec2 n;
+    if (outsideDistance(xi.xz, n) < u.h) {
+      const float kWallDrag = 15.0;      // per second
+      const float kWallAdhesion = 6.0;  // world units / s^2, about gravity
+      vi.xz -= n * kWallAdhesion * u.dt;
+      vi *= exp(-kWallDrag * u.dt);
+    }
+  }
+  // Drying settle (M6-C): a near-floor particle freezes in place as it dries
+  // (paint setting), instead of sliding/jittering. Scale velocity toward 0 as
+  // wetness (pos.w) -> 0. drySettle = 0 disables it, 1 ties motion to wetness.
+  if (onCanvas && xi.y >= -u.depositHeight) {
+    vi *= mix(1.0, clamp(p[i].pos.w, 0.0, 1.0), u.drySettle);
+  }
+  p[i].vel.xyz = vi;
+  p[i].vel.w = rho / u.rho0;  // density ratio (debug visualization)
+  p[i].pos.xyz = xi;
+  // Pigment diffusion: touching paints blend inside the liquid.
+  if (mixedW > 0.0) {
+    precise vec3 c0 = p[i].color.rgb;
+    precise vec3 blended =
+        c0 + (mixed / mixedW - c0) * (1.0 - exp(-u.colorDiffusion * u.dt));
+    p[i].color.rgb = blended;
+  }
+  // Drying (M6): a particle near the floor spends its wetness (pos.w, =1 at
+  // emit) while it deposits. When wetness hits 0 it has given up all its paint
+  // and is "absorbed" -- removed later by compaction (M6-C-2). deposit.comp
+  // stops stamping once pos.w <= 0, so the mark stops darkening (concentration
+  // effect: alpha-over accumulates only while wet).
+  if (onCanvas && xi.y >= -u.depositHeight && p[i].pos.w > 0.0) {
+    precise float wet = max(0.0, p[i].pos.w - u.dryRate * u.dt);
+    precise float spent = p[i].spent + (p[i].pos.w - wet);
+    p[i].spent = spent;  // handed to the canvas by deposit.comp
+    p[i].pos.w = wet;
+  }
+  // Paint that left the canvas keeps falling past its edge and is removed well
+  // below it, so an overflow is visible as it pours down.
+  if (xi.y >= u.cmax.y + kDropBelow) {
+    p[i].pos.w = -1.0;
+  }
+}

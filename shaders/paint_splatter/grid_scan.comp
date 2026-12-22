@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+// Blocked exclusive prefix sum over the grid cells, in three dispatches of this
+// shader selected by PASS (a single serial walk cost ~10 ms per substep):
+//   0: one invocation per block sums its BLOCK cells  -> blockSum[b]
+//   1: one invocation scans the few block sums        -> blockSum[b] = offset
+//   2: one invocation per block walks its cells again, starting at that offset
+// blockSum aliases the deltaP buffer, which is unused while the grid is built.
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint PASS = 0u;
+const uint BLOCK = 1024u;  // keep in sync with kScanBlock in paint_splatter.hpp
+
+layout(std430, set = 0, binding = 2) readonly buffer CellCount {
+  uint cellCount[];
+};
+layout(std430, set = 0, binding = 3) buffer CellStart { uint cellStart[]; };
+layout(std430, set = 0, binding = 4) buffer CellOffset { uint cellOffset[]; };
+layout(std430, set = 0, binding = 6) buffer BlockSum { uint blockSum[]; };
+
+void main() {
+  uint b = gl_GlobalInvocationID.x;
+  uint numCells = uint(u.gridDim.w);
+  uint numBlocks = (numCells + BLOCK - 1u) / BLOCK;
+  if (PASS == 1u) {
+    if (b != 0u) return;
+    uint running = 0u;
+    for (uint i = 0u; i < numBlocks; i++) {
+      uint n = blockSum[i];
+      blockSum[i] = running;
+      running += n;
+    }
+    cellStart[numCells] = running;  // total == particle count
+    cellOffset[numCells] = running;
+    return;
+  }
+  if (b >= numBlocks) return;
+  uint first = b * BLOCK;
+  uint last = min(first + BLOCK, numCells);
+  if (PASS == 0u) {
+    uint sum = 0u;
+    for (uint c = first; c < last; c++) sum += cellCount[c];
+    blockSum[b] = sum;
+  } else {
+    uint running = blockSum[b];
+    for (uint c = first; c < last; c++) {
+      cellStart[c] = running;
+      cellOffset[c] = running;  // mutable copy advanced during scatter
+      running += cellCount[c];
+    }
+  }
+}

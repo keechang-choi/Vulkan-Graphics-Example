@@ -1,0 +1,108 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbf_common.glsl"
+layout(local_size_x = 256) in;
+
+// Predicted positions in cell order (w = lambda), indexed like sortedIds. The
+// solver works on this array only: neighbours are 16 adjacent bytes instead of
+// an indirect read into the 96-byte particles.
+layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
+layout(std430, set = 0, binding = 3) buffer CellStart { uint cellStart[]; };
+layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle p[]; };
+layout(std430, set = 0, binding = 5) readonly buffer SortedIds {
+  uint sortedIds[];
+};
+layout(std430, set = 0, binding = 6) buffer DeltaP { vec4 deltaP[]; };
+layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
+  uint liveCount[];
+};
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= liveCount[0]) return;
+  precise vec3 xi = sx[i].xyz;
+  precise float li = sx[i].w;
+  ivec3 ci = cellCoord(xi);
+  bool outside = spilled(xi);
+
+  precise vec3 dp = vec3(0.0);
+  FOR_NEIGHBOURS(xi, ci, j) {
+    if (j == i) continue;
+    precise vec3 rij = xi - sx[j].xyz;
+    precise float r2 = dot(rij, rij);
+    if (r2 >= u.h * u.h) continue;
+    if (outside && !spilled(sx[j].xyz)) continue;
+    precise float r = sqrt(max(r2, 1e-12));
+    // artificial pressure scorr (Eq. 13): surface tension / anti-cluster
+    precise float wq = poly6(r2) * u.scorrDenom;
+    precise float scorr = -u.scorrK * pow(max(wq, 0.0), u.scorrN);
+    dp += (li + sx[j].w + scorr) * spikyGrad(rij, r);
+  }
+  dp /= u.rho0;
+  float tubRho;
+  vec3 tubGrad, towards;
+  tubBoundary(xi, tubRho, tubGrad, towards);
+  dp += li * tubGrad;
+
+  // Jacobi under-relaxation: apply only a fraction of the constraint correction
+  // each iteration. The parallel (Jacobi) solver has every particle move
+  // simultaneously, so full corrections overshoot and oscillate when particles
+  // are close/piled ("flicker"); relaxing converges smoothly instead.
+  dp *= u.solverRelax;
+
+  // Stability clamp (Macklin 2013 §5), now UBO-driven: bound the per-iteration
+  // position correction so stiff constraints cannot overshoot. dpClampFactor<=0
+  // disables it (substeps then carry stability), which lets the incompressible
+  // impact rebound launch a stronger crown.
+  if (u.dpClampFactor > 0.0) {
+    precise float maxDp = u.dpClampFactor * u.h;
+    precise float dl = length(dp);
+    if (dl > maxDp) dp *= maxDp / dl;
+  }
+
+  // Collision: clamp ONLY the y axis (floor at cmax.y=0, ceiling at cmin.y).
+  // x/z are left FREE so particles can leave the canvas footprint instead of
+  // piling against the rim -- pbf_finalize then kills any that cross the canvas
+  // edge (they're off the painting). (M8)
+  precise vec3 candidate = xi + dp;
+  // Paint below the canvas plane has left over the edge and stays below it.
+  // Decided from where the substep started: x* may already be under the floor.
+  vec3 from = p[sortedIds[i]].pos.xyz;
+  bool pouring = offCanvas(from.xz) || from.y > u.cmax.y + 1e-3;
+  candidate.y = clamp(candidate.y, u.cmin.y,
+                      u.cmax.y + (pouring ? 2.0 * kDropBelow : 0.0));
+  // Optional: confine to the canvas footprint by clamping x/z to the domain
+  // walls (toggle). Off by default -> particles leave the edge and are culled.
+  // The walls act like a TUB of finite rim height (confineWallHeight, world
+  // units above the floor): x/z are clamped only BELOW the rim. Fluid that piles
+  // above the rim has its x/z left free, so it spills over the edge and pours
+  // out (pbf_finalize then culls it once it lands off-canvas). The y-ceiling
+  // (cmin.y = domain top) sits above the rim, giving the overflow headroom.
+  if (u.confineToCanvas > 0.5) {
+    precise float heightAboveFloor = u.cmax.y - candidate.y;  // floor cmax.y=0; up = -y
+    if (heightAboveFloor < u.confineWallHeight) {
+      // Rounded-corner tub: project xz onto a ROUNDED rectangle rather than
+      // clamping x and z independently. Independent clamps funnel particles into
+      // the sharp 90-degree corners, where two walls cut off most of each
+      // particle's neighbourhood -> they read badly under-dense, get no
+      // repulsion (compression-only near walls), and jam. A quarter-circle
+      // corner lets them slide along the boundary instead of piling at a point;
+      // flat edges still clamp to the wall exactly.
+      vec2 lo = u.cmin.xz, hi = u.cmax.xz;
+      float rc = tubCorner();
+      // The wall has two sides. Paint that spilled over the rim is OUTSIDE and
+      // must stay there: pulling it back in through the wall would move it a
+      // long way in one step, i.e. launch it at an enormous speed.
+      bool wasInside = insideTub(from.xz);
+      precise vec2 ctr = clamp(candidate.xz, lo + rc, hi - rc);  // arc centre
+      precise vec2 d = candidate.xz - ctr;
+      precise float dl = length(d);
+      if (wasInside && dl > rc)
+        candidate.xz = ctr + d * (rc / dl);
+      else if (!wasInside && dl < rc + 1e-3 && dl > 1e-6)
+        candidate.xz = ctr + d * ((rc + 1e-3) / dl);
+    }
+  }
+  precise vec3 move = candidate - xi;
+  deltaP[i].xyz = move;
+}

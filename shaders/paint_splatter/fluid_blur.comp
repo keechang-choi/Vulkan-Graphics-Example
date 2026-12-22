@@ -1,0 +1,56 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, r32f) uniform readonly image2D inDepth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D outDepth;
+
+layout(push_constant) uniform Push {
+  ivec2 dir;            // (1,0) wide pass, (0,1) narrow pass
+  int   maxRadius;      // screen-space clamp of the radius
+  float depthSigma;     // bilateral range falloff
+  float worldBlurScale; // radius_px = worldBlurScale / |eyeZ|  (Green p.20)
+} pc;
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 sz = imageSize(inDepth);
+  if (p.x >= sz.x || p.y >= sz.y) return;
+  float c = imageLoad(inDepth, p).r;
+  if (c == 0.0) { imageStore(outDepth, p, vec4(0.0)); return; }  // background
+
+  // World-space-constant kernel (Green GDC2010 p.20): the screen radius scales
+  // inversely with eye depth so the surface smooths by the same WORLD amount at
+  // any distance (a fixed pixel radius over/under-smooths near/far droplets).
+  float radius = clamp(pc.worldBlurScale / max(abs(c), 1e-4), 1.0,
+                       float(pc.maxRadius));
+
+  // Taps on a disc, not along x and then y: a depth-aware filter is not
+  // separable, and splitting it draws streaks along the screen axes around
+  // every drop. The second pass (dir.y) takes all of the 7x7 pixels around: it
+  // evens out the grain that the few taps of the wide one leave.
+  // Taps come in opposite pairs that count together or not at all, so a tilted
+  // plane stays exactly where it is and edges are not pulled to one side.
+  const int kPairs = 24;  // = half of 7x7 without its centre
+  bool dense = pc.dir.y == 1;
+  float inv2Range = 1.0 / (2.0 * pc.depthSigma * pc.depthSigma);
+  float sum = c, wsum = 1.0;
+  for (int i = 0; i < kPairs; ++i) {
+    float r = sqrt((float(i) + 0.5) / float(kPairs));  // of the radius
+    float a = 2.3999632 * float(i);
+    ivec2 o = ivec2(round(radius * r * vec2(cos(a), sin(a))));
+    if (dense) {
+      o = ivec2((i + 25) % 7, (i + 25) / 7) - 3;
+      r = length(vec2(o)) / 4.25;
+    }
+    ivec2 q0 = p + o, q1 = p - o;
+    if (o == ivec2(0) || any(lessThan(min(q0, q1), ivec2(0))) ||
+        any(greaterThanEqual(max(q0, q1), sz)))
+      continue;
+    float s0 = imageLoad(inDepth, q0).r, s1 = imageLoad(inDepth, q1).r;
+    if (s0 == 0.0 || s1 == 0.0) continue;
+    float far = max(abs(s0 - c), abs(s1 - c));
+    float w = exp(-2.0 * r * r - far * far * inv2Range);
+    sum += w * (s0 + s1);
+    wsum += 2.0 * w;
+  }
+  imageStore(outDepth, p, vec4(sum / wsum, 0, 0, 0));
+}
