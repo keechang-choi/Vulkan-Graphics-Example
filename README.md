@@ -41,14 +41,21 @@ it also downloads large repositories that are not needed.
 | `clang` | Linux | Clang |
 
 ```
-cmake --preset msvc
-cmake --build --preset msvc-debug
-./build/msvc/bin/Debug/<example>.exe
+cmake --preset gcc
+cmake --build --preset gcc-debug
+./build/gcc/bin/Debug/<example>
 ```
 
-`build.bat [preset] [Debug|Release]` (default `mingw Debug`) and
-`./build.sh [preset] [Debug|Release]` (default `gcc Debug`) do the same in one
-step. Shaders are compiled to `build/<preset>/shaders` as part of the build.
+On Windows, [dev.ps1](dev.ps1) (PowerShell 7) shortens these commands:
+```
+.\dev build                    # all examples with the default preset (mingw Debug)
+.\dev run cloth                # build and run one example
+.\dev run cloth -Preset msvc -Config Release --width 800
+.\dev list                     # examples and presets
+.\dev clean                    # delete the build directory of a preset
+```
+Set `VGE_PRESET` to change the default preset. Shaders are compiled to
+`build/<preset>/shaders` as part of the build.
 
 Packages for Ubuntu:
 ```
