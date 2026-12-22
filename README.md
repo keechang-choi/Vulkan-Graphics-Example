@@ -11,17 +11,35 @@ To study and implement interesting examples in Computer Graphics using Vulkan AP
 
 # Environment & Setup
 
-Runs on Windows and is mainly tested there. Linux builds are supported as well.
+Mainly tested on Windows, Linux builds are supported as well.
 
-Prerequisites
-- CMake 3.21+
-- Vulkan SDK (or the distro packages below), any recent version
-- a C++17 compiler, see the presets
-- Ninja (all presets except `msvc`)
-- third-party [externals](external)
-  - Vulkan-hpp  for  vulkan c++-API wrapper
-  - VMA for memory allocation
-- assets [license](assets)
+## 1. Install the tools
+
+| Preset | Platform | Compiler | Notes |
+| --- | --- | --- | --- |
+| `clang-windows` | Windows | LLVM Clang | default, also needs the Visual Studio C++ libraries |
+| `msvc` | Windows | Visual Studio 2022 | does not need Ninja or LLVM |
+| `mingw` | Windows | MinGW-w64 GCC | from `MINGW_PATH`, otherwise from `PATH` |
+| `gcc` | Linux | GCC | |
+| `clang` | Linux | Clang | |
+
+Windows (default preset), then open a new terminal:
+```
+winget install Kitware.CMake Ninja-build.Ninja LLVM.LLVM KhronosGroup.VulkanSDK Microsoft.PowerShell
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+Skip the second command if Visual Studio 2022 with "Desktop development with C++"
+is installed.
+
+Ubuntu 22.04 or newer:
+```
+sudo apt install g++ cmake ninja-build libvulkan-dev glslang-tools xorg-dev vulkan-validationlayers
+```
+
+Requirements in other environments: CMake 3.21+, a C++17 compiler, Ninja (except
+for `msvc`), the Vulkan loader library and `glslangValidator`.
+
+## 2. Fetch the [externals](external)
 
 ```
 git submodule update --init
@@ -32,13 +50,9 @@ The second command fetches the Vulkan headers matching the pinned Vulkan-Hpp,
 so the build does not depend on the installed SDK version. Avoid `--recursive`,
 it also downloads large repositories that are not needed.
 
-| Preset | Platform | Compiler |
-| --- | --- | --- |
-| `msvc` | Windows | Visual Studio 2022 |
-| `clang-windows` | Windows | LLVM Clang, needs the Visual Studio C++ libraries |
-| `mingw` | Windows | MinGW-w64 GCC from `MINGW_PATH`, otherwise from `PATH` |
-| `gcc` | Linux | GCC |
-| `clang` | Linux | Clang |
+License of the assets: [assets](assets)
+
+## 3. Build and run
 
 ```
 cmake --preset gcc
@@ -48,19 +62,14 @@ cmake --build --preset gcc-debug
 
 On Windows, [dev.ps1](dev.ps1) (PowerShell 7) shortens these commands:
 ```
-.\dev build                    # all examples with the default preset (mingw Debug)
+.\dev build                    # all examples with the default preset (clang-windows Debug)
 .\dev run cloth                # build and run one example
-.\dev run cloth -Preset msvc -Config Release --width 800
+.\dev run cloth -Toolchain msvc -Config Release --width 800
 .\dev list                     # examples and presets
 .\dev clean                    # delete the build directory of a preset
 ```
-Set `VGE_PRESET` to change the default preset. Shaders are compiled to
+Set `VGE_TOOLCHAIN` to change the default preset. Shaders are compiled to
 `build/<preset>/shaders` as part of the build.
-
-Packages for Ubuntu:
-```
-sudo apt install g++ cmake ninja-build libvulkan-dev glslang-tools xorg-dev vulkan-validationlayers
-```
 
 # [Examples](src/examples)
 

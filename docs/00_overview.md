@@ -52,7 +52,9 @@ deferred (독립적 렌더링 기법 — MRT + 조명)
 ## 빌드
 
 ```bash
-git submodule init && git submodule update
-./mingwBuild.bat
-./build/<example>.exe
+git submodule update --init
+git -C external/Vulkan-Hpp submodule update --init Vulkan-Headers
+.\dev run <example>
 ```
+
+다른 컴파일러와 리눅스 빌드는 [README](../README.md#environment--setup) 참고.

@@ -3,20 +3,20 @@
   Shortcuts for the usual CMake commands. All settings live in CMakePresets.json.
 
 .EXAMPLE
-  .\dev build                          # all examples, mingw Debug
-  .\dev build pbr -Preset msvc         # one example
+  .\dev build                          # all examples, clang-windows Debug
+  .\dev build pbr -Toolchain msvc         # one example
   .\dev run cloth --width 800          # build and run, the rest goes to the example
   .\dev run cloth -Config Release
   .\dev list                           # examples and presets
-  .\dev clean -Preset msvc             # delete build/msvc
+  .\dev clean -Toolchain msvc             # delete build/msvc
 
-  Set $env:VGE_PRESET to change the default preset.
+  Set $env:VGE_TOOLCHAIN to change the default toolchain (a configure preset name).
 #>
 param(
     [Parameter(Position = 0)] [ValidateSet('build', 'run', 'list', 'clean', 'help')]
     [string] $Command = 'help',
     [Parameter(Position = 1)] [string] $Example,
-    [string] $Preset = ($env:VGE_PRESET ? $env:VGE_PRESET : 'mingw'),
+    [string] $Toolchain = ($env:VGE_TOOLCHAIN ? $env:VGE_TOOLCHAIN : 'clang-windows'),
     [ValidateSet('Debug', 'Release')] [string] $Config = 'Debug',
     [Parameter(ValueFromRemainingArguments)] [string[]] $ExampleArgs = @()
 )
@@ -31,11 +31,11 @@ function Invoke-CMake {
 
 function Invoke-Build {
     # The build itself re-runs CMake when its files change.
-    if (-not (Get-ChildItem "build/$Preset/*" -Include build.ninja, *.sln -ErrorAction Ignore)) {
-        Invoke-CMake --preset $Preset
+    if (-not (Get-ChildItem "build/$Toolchain/*" -Include build.ninja, *.sln -ErrorAction Ignore)) {
+        Invoke-CMake --preset $Toolchain
     }
     $target = $Example ? @('--target', $Example) : @()
-    Invoke-CMake --build --preset "$Preset-$($Config.ToLower())" @target
+    Invoke-CMake --build --preset "$Toolchain-$($Config.ToLower())" @target
 }
 
 $examples = (Get-ChildItem "$PSScriptRoot/src/examples" -Directory).Name
@@ -49,7 +49,7 @@ try {
         'run' {
             if (-not $Example) { throw "Usage: .\dev run <example>. Available: $($examples -join ', ')" }
             Invoke-Build
-            $exe = Resolve-Path "build/$Preset/bin/$Config/$Example.exe"
+            $exe = Resolve-Path "build/$Toolchain/bin/$Config/$Example.exe"
             Set-Location build  # imgui.ini is written to the working directory
             & $exe @ExampleArgs
             exit $LASTEXITCODE
@@ -61,8 +61,8 @@ try {
         'clean' {
             $known = (Get-Content CMakePresets.json -Raw | ConvertFrom-Json).configurePresets |
                 Where-Object { -not $_.hidden } | ForEach-Object name
-            if ($Preset -notin $known) { throw "Unknown preset '$Preset'" }
-            if (Test-Path "build/$Preset") { Remove-Item -Recurse -Force "build/$Preset" }
+            if ($Toolchain -notin $known) { throw "Unknown preset '$Toolchain'" }
+            if (Test-Path "build/$Toolchain") { Remove-Item -Recurse -Force "build/$Toolchain" }
         }
         'help' { Get-Help $PSCommandPath -Examples }
     }
