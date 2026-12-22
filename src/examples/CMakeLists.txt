@@ -1,39 +1,18 @@
-function(buildExample EXAMPLE_NAME)
-    message(STATUS "Build Example: ${EXAMPLE_NAME}")
-    set(EXAMPLE_FOLDER ${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME})
-    set(MAIN_CPP ${EXAMPLE_FOLDER}/${EXAMPLE_NAME}.cpp)
-    file(GLOB SOURCE
-        *.cpp
-        ${BASE_HEADERS}
-        ${EXAMPLE_FOLDER}/*.cpp
-        ${EXAMPLE_FOLDER}/*.hpp)
-    add_executable(${EXAMPLE_NAME}
-        ${MAIN_CPP}
-        ${SOURCE})
-    target_link_libraries(${EXAMPLE_NAME} base)
+# Every subdirectory <name>/ containing <name>.cpp is built as executable <name>.
+file(GLOB CHILDREN CONFIGURE_DEPENDS
+  RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/*")
 
-    set_property(TARGET ${EXAMPLE_NAME} PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/build")
-    set_target_properties(${EXAMPLE_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build")
-endfunction(buildExample)
+foreach(EXAMPLE IN LISTS CHILDREN)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE}/${EXAMPLE}.cpp")
+    continue()
+  endif()
+  message(STATUS "Example: ${EXAMPLE}")
 
-function(buildExamples)
-    foreach(EXAMPLE ${EXAMPLES})
-        buildExample(${EXAMPLE})
-    endforeach(EXAMPLE)
-endfunction(buildExamples)
-
-# set(EXAMPLES
-# triangle
-# )
-file(GLOB CHILDREN RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*")
-
-# list(FILTER EXAMPLES EXCLUDE REGEX ".*\\..*")
-set(EXAMPLES "")
-
-foreach(CHILD ${CHILDREN})
-    if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${CHILD})
-        list(APPEND EXAMPLES ${CHILD})
-    endif()
+  file(GLOB EXAMPLE_SRC CONFIGURE_DEPENDS "${EXAMPLE}/*.cpp" "${EXAMPLE}/*.hpp")
+  add_executable(${EXAMPLE} ${EXAMPLE_SRC})
+  target_link_libraries(${EXAMPLE} PRIVATE base)
+  add_dependencies(${EXAMPLE} Shaders)
+  set_target_properties(${EXAMPLE} PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin/$<CONFIG>"
+    VS_DEBUGGER_WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 endforeach()
-
-buildExamples()

@@ -374,12 +374,10 @@ void VgeBase::drawUI(const vk::raii::CommandBuffer& commandBuffer) {
 void VgeBase::onUpdateUIOverlay() {}
 
 std::string VgeBase::getShadersPath() {
-  std::filesystem::path p = "../shaders";
-  return std::filesystem::absolute(p).string();
+  return VGE_SHADERS_DIR;
 }
 std::string VgeBase::getAssetsPath() {
-  std::filesystem::path p = "../assets";
-  return std::filesystem::absolute(p).string();
+  return VGE_ASSETS_DIR;
 }
 
 void VgeBase::setupCommandLineParser(CLI::App& app) {

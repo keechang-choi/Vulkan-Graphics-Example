@@ -1,19 +1,13 @@
-if not exist build mkdir build
-set arg1=%1
-echo %arg1%
-cd build
-if "%arg1%" equ "Release" (
-    set "arg1=-DCMAKE_BUILD_TYPE^=Release"
-) else if "%arg1%" equ "Debug" (
-    set "arg1=-DCMAKE_BUILD_TYPE^=Debug"
-) else if "%arg1%" equ "LLVM" (
-    set "arg1=-DLLVM^=ON"
-)
+@echo off
+REM Usage: build.bat [msvc|clang-windows|mingw] [Debug|Release]
+setlocal
+set "PRESET=%~1"
+set "CONFIG=%~2"
+if "%PRESET%"=="" set "PRESET=mingw"
+if "%CONFIG%"=="" set "CONFIG=Debug"
 
-REM cmake -S ../ -B . -G "MinGW Makefiles" %arg1%
-REM mingw32-make.exe && mingw32-make.exe Shaders
-cmake -S ../ -B . -G "Ninja" %arg1%
-SETLOCAL
-set NINJA_STATUS=[%%f/%%t(%%es)]: 
-ninja.exe all && ninja.exe Shaders
-cd ..
+pushd "%~dp0"
+cmake --preset %PRESET% && cmake --build build/%PRESET% --config %CONFIG% --parallel
+set "RESULT=%ERRORLEVEL%"
+popd
+exit /b %RESULT%

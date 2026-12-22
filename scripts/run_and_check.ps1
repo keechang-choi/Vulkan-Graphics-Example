@@ -1,4 +1,7 @@
-# run build/deferred.exe and wait 3 secs.
+param(
+    [string] $Exe = "build\mingw\bin\Debug\deferred.exe"
+)
+# run the given example (relative to the repo root) and wait 3 secs.
 # check stdout contains word "error" 
 # repeat it given number of times and report success or fail
 $red = "`e[31m"
@@ -7,7 +10,7 @@ $reset = "`e[0m"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # pushd $scriptDir/../build
-$exePath = Join-Path $scriptDir "..\build\deferred.exe"
+$exePath = Join-Path $scriptDir "..\$Exe"
 $outputFile = Join-Path $scriptDir "output.txt"
 $errorFile = Join-Path $scriptDir "error.txt"
 $repeatCount = 100

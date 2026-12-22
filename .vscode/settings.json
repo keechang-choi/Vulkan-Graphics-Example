@@ -96,4 +96,5 @@
     },
     "C_Cpp.intelliSenseEngineFallback": "disabled",
     "cmake.configureOnOpen": false,
+    "cmake.useCMakePresets": "always"
 }

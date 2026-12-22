@@ -9,26 +9,50 @@ To study and implement interesting examples in Computer Graphics using Vulkan AP
 4. Physically-based simulations (The Ten Minute Physics)  
     https://matthias-research.github.io/pages/tenMinutePhysics/index.html
 
-# Enviroment & Setup
+# Environment & Setup
 
-supposed to run example apps on multi-platforms, but mainly tested on Windows OS first.
+Runs on Windows and is mainly tested there. Linux builds are supported as well.
 
 Prerequisites
-- CMake tools
-- MinGW-w64
-- ninja-build (optional)
-- Vulkan SDK
+- CMake 3.21+
+- Vulkan SDK (or the distro packages below), any recent version
+- a C++17 compiler, see the presets
+- Ninja (all presets except `msvc`)
 - third-party [externals](external)
   - Vulkan-hpp  for  vulkan c++-API wrapper
   - VMA for memory allocation
-- assets [liscene](assets)
+- assets [license](assets)
 
 ```
-git submodule init
-git submodule update
+git submodule update --init
+git -C external/Vulkan-Hpp submodule update --init Vulkan-Headers
+```
 
-./mingwBuild.bat
-./build/<example>.exe
+The second command fetches the Vulkan headers matching the pinned Vulkan-Hpp,
+so the build does not depend on the installed SDK version. Avoid `--recursive`,
+it also downloads large repositories that are not needed.
+
+| Preset | Platform | Compiler |
+| --- | --- | --- |
+| `msvc` | Windows | Visual Studio 2022 |
+| `clang-windows` | Windows | LLVM Clang, needs the Visual Studio C++ libraries |
+| `mingw` | Windows | MinGW-w64 GCC from `MINGW_PATH`, otherwise from `PATH` |
+| `gcc` | Linux | GCC |
+| `clang` | Linux | Clang |
+
+```
+cmake --preset msvc
+cmake --build --preset msvc-debug
+./build/msvc/bin/Debug/<example>.exe
+```
+
+`build.bat [preset] [Debug|Release]` (default `mingw Debug`) and
+`./build.sh [preset] [Debug|Release]` (default `gcc Debug`) do the same in one
+step. Shaders are compiled to `build/<preset>/shaders` as part of the build.
+
+Packages for Ubuntu:
+```
+sudo apt install g++ cmake ninja-build libvulkan-dev glslang-tools xorg-dev vulkan-validationlayers
 ```
 
 # [Examples](src/examples)

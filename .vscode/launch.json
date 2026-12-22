@@ -1,69 +1,63 @@
+// The program is the CMake Tools launch target ("CMake: Set Launch/Debug Target").
 {
-    // Use IntelliSense to learn about possible attributes.
-    // Hover to view descriptions of existing attributes.
-    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "(gdb) Launch",
+            "name": "gdb (MinGW, Linux)",
             "type": "cppdbg",
-            "request": "launch",
-            "stopAtEntry": false,
-            "cwd": "${workspaceFolder}/build",
-            "environment": [],
-            "externalConsole": false,
             "MIMode": "gdb",
-            "miDebuggerPath": "${input:pickDebugger}",
+            "stopAtEntry": false,
+            "externalConsole": false,
             "setupCommands": [
                 {
                     "description": "Enable pretty-printing for gdb",
                     "text": "-enable-pretty-printing",
                     "ignoreFailures": true
-                },
-                {
-                    "description": "Set Disassembly Flavor to Intel",
-                    "text": "-gdb-set disassembly-flavor intel",
-                    "ignoreFailures": true
                 }
             ],
-            // "preLaunchTask": "build",
-            "program": "${workspaceFolder}/build/${input:pickProgram}.exe",
+            "windows": {
+                "miDebuggerPath": "${env:MINGW_PATH}/bin/gdb.exe"
+            },
+            "request": "launch",
+            "program": "${command:cmake.launchTargetPath}",
             "args": [
                 "${input:cmdArgs}"
             ],
+            "cwd": "${workspaceFolder}/build",
+            "preLaunchTask": "build"
+        },
+        {
+            "name": "Visual Studio debugger (msvc, clang-windows)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${command:cmake.launchTargetPath}",
+            "args": [
+                "${input:cmdArgs}"
+            ],
+            "cwd": "${workspaceFolder}/build",
+            "preLaunchTask": "build"
+        },
+        {
+            "name": "CodeLLDB (clang-windows, clang)",
+            "type": "lldb",
+            "initCommands": [
+                "command script import \"${workspaceFolder}/scripts/lldb_string_formatter.py\""
+            ],
+            "request": "launch",
+            "program": "${command:cmake.launchTargetPath}",
+            "cwd": "${workspaceFolder}/build",
+            "preLaunchTask": "build",
+            "args": [
+                "${input:cmdArgs}"
+            ]
         }
     ],
     "inputs": [
         {
-            "id": "pickProgram",
-            "description": "Select program to debug",
-            "type": "pickString",
-            "options": [
-                "deferred",
-                "cloth",
-                "pbd",
-                "particle",
-                "animation",
-                "pipelines",
-                "triangle",
-            ],
-        },
-        {
-            "id": "pickDebugger",
-            "description": "Select dubbuger",
-            "type": "pickString",
-            "options": [
-                "${env:MINGW_PATH}/bin/gdb.exe",
-                "C:/Program Files/mingw-w64/x86_64-12.2.0-release-posix-seh-rt_v10-rev1/mingw64/bin/gdb.exe",
-                "C:/Program Files/mingw-w64/x86_64-13.1.0-release-posix-seh-ucrt-rt_v11-rev1/mingw64/bin/gdb.exe"
-            ],
-            "default": "${env:MINGW_PATH}/bin/gdb.exe"
-        },
-        {
             "id": "cmdArgs",
-            "description": "Command line argument, (--vs to prevent \"\")",
+            "description": "Command line argument (--vs is a no-op placeholder)",
             "type": "promptString",
-            "default": "--vs",
+            "default": "--vs"
         }
     ]
 }
