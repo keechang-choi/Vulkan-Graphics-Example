@@ -251,13 +251,6 @@ void VgeExample::render() {
   if (!prepared) {
     return;
   }
-  // CHECK: ubo update frequency.
-  globalUbo.view = camera.getView();
-  globalUbo.projection = camera.getProjection();
-  globalUbo.inverseView = camera.getInverseView();
-  std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &globalUbo,
-              sizeof(GlobalUbo));
-
   draw();
 }
 
@@ -271,6 +264,13 @@ void VgeExample::draw() {
   device.resetFences(*waitFences[currentFrameIndex]);
 
   prepareFrame();
+
+  // only after the fence: the GPU may still read this frame's buffer before
+  globalUbo.view = camera.getView();
+  globalUbo.projection = camera.getProjection();
+  globalUbo.inverseView = camera.getInverseView();
+  std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &globalUbo,
+              sizeof(GlobalUbo));
 
   // draw cmds recording or command buffers should be built already.
   buildCommandBuffers();

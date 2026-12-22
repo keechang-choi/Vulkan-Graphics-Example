@@ -154,6 +154,19 @@ void VgeExample::prepareOffscreen() {
         vk::ImageAspectFlagBits::eDepth, 1));
   }
 
+  // The bubble pass always binds the color image, but the offscreen pass that
+  // would bring it into this layout only runs with SSR on.
+  vgeu::oneTimeSubmit(
+      device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
+        for (const auto& color : offscreenColors) {
+          vgeu::setImageLayout(cmd, color->getImage(), colorFmt,
+                               vk::ImageSubresourceRange(
+                                   vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1),
+                               vk::ImageLayout::eUndefined,
+                               vk::ImageLayout::eShaderReadOnlyOptimal);
+        }
+      });
+
   // Render pass: reuse the shared helper so subpass dependencies match the
   // swap render pass exactly (required for render-pass compatibility with
   // pipelines created against the swap pass).
@@ -593,6 +606,9 @@ void VgeExample::draw() {
     device.resetFences(*waitFences[currentFrameIndex]);
   }
   prepareFrame();
+  // only after the fence: the GPU may still read this frame's buffers before
+  updateGlobalsUbo();
+  updateBubbleParamsUbo();
   buildCommandBuffers();
   {
     vk::PipelineStageFlags waitStage(
@@ -607,8 +623,6 @@ void VgeExample::draw() {
 
 void VgeExample::render() {
   if (!prepared) return;
-  updateGlobalsUbo();
-  updateBubbleParamsUbo();
   draw();
 }
 
