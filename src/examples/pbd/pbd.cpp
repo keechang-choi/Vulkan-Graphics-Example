@@ -661,8 +661,9 @@ void VgeExample::loadAssets() {
       // transferring owenership does not change the location
       simulation6.softBodies.push_back(modelInstance.softBody2D.get());
       modelInstance.name = "softCircle" + std::to_string(i);
+      // an index, because adding more instances moves the existing ones
+      simulation6.softBodyInstances.push_back(modelInstances.size());
       addModelInstance(std::move(modelInstance));
-      simulation6.softBodyInstances.push_back(&modelInstances.back());
     }
     // hash init at right after load soft bodies
     avgScale /= static_cast<double>(n);
@@ -1513,14 +1514,6 @@ void VgeExample::render() {
     animationTime += frameTimer;
   }
   simulate();
-  {
-    // soft body simulation update
-    size_t n = simulationsNumParticles[5];
-    for (auto i = 0; i < n; i++) {
-      vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-      softBody2D->updateBuffer(currentFrameIndex);
-    }
-  }
   draw();
   animationLastTime = animationTime;
 }
@@ -1536,6 +1529,10 @@ void VgeExample::draw() {
 
   prepareFrame();
 
+  // only after the fence: the GPU may still read this frame's buffers before
+  for (vge::SoftBody2D* softBody2D : simulation6.softBodies) {
+    softBody2D->updateBuffer(currentFrameIndex);
+  }
   // calculate tail
   updateTailBuffer();
   // update uniform buffers;
@@ -2197,6 +2194,12 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   VgeBase::setupCommandLineParser(app);
   app.add_option("--numParticles, --np", numParticles, "number of particles")
       ->capture_default_str();
+  app.add_option("--soft-bodies", simulationsNumParticles[5],
+                 "Number of soft bodies (simulation 6)")
+      ->check(CLI::Range(kSimulationsMinNumParticles[5],
+                         kSimulationsMaxNumParticles[5]));
+  app.add_option("--only", onlySimulation, "Run only this simulation (1-7)")
+      ->check(CLI::Range(1, 7));
 }
 
 void VgeExample::updateTailBuffer() {
@@ -2425,7 +2428,8 @@ void VgeExample::setOptions(const std::optional<Options>& opts) {
       for (auto i = 0; i < simulationsNumParticles.size(); i++) {
         this->opts.simulationsNumParticles[i] =
             static_cast<int32_t>(simulationsNumParticles[i]);
-        this->opts.enableSimulation[i] = true;
+        this->opts.enableSimulation[i] =
+            !onlySimulation || *onlySimulation == i + 1;
       }
     }
     {
@@ -2719,7 +2723,8 @@ void VgeExample::simulate() {
       if (intersectionPt.has_value()) {
         size_t n = simulationsNumParticles[5];
         for (auto i = 0; i < n; i++) {
-          auto& modelInstance = *simulation6.softBodyInstances[i];
+          auto& modelInstance =
+              modelInstances[simulation6.softBodyInstances[i]];
           auto& softBody2D = modelInstance.softBody2D;
           // offset
           glm::vec3 softBodyMousePos(-modelInstance.transform.translation);
@@ -2762,153 +2767,7 @@ void VgeExample::simulate() {
         }
       }
     }
-    // 2d softBody
-    {
-      size_t n = simulationsNumParticles[5];
-      glm::dvec3 gravity{0.f, 10.f, 0.f};
-      double sdt = animationTimer / static_cast<double>(opts.numSubsteps);
-      for (auto step = 0; step < opts.numSubsteps; step++) {
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          softBody2D->preSolve(sdt, gravity, simulation2DSceneScale);
-        }
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          softBody2D->solve(sdt, opts.edgeCompliance, opts.areaCompliance,
-                            opts.collisionStiffness);
-          softBody2D->updateAABBs();
-        }
-        // solve collision constraint
-        // hash reset -> hash create -> for each tri, query
-        simulation6.spatialHash->resetTable();
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          simulation6.spatialHash->addPos(softBody2D->getPositions());
-        }
-        simulation6.spatialHash->createPartialSum();
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          simulation6.spatialHash->addTableEntries(softBody2D->getPositions());
-        }
-        // use color for collision detection check visualization
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          const auto& aabbs = softBody2D->getAABBs();
-          for (auto triId = 0; triId < aabbs.size(); triId++) {
-            uint32_t vIndex0 = softBody2D->getTriVertexIndex(triId, 0);
-            uint32_t vIndex1 = softBody2D->getTriVertexIndex(triId, 1);
-            uint32_t vIndex2 = softBody2D->getTriVertexIndex(triId, 2);
-            softBody2D->setColor({1.f, 1.f, 1.f, 1.f}, vIndex0);
-            softBody2D->setColor({1.f, 1.f, 1.f, 1.f}, vIndex1);
-            softBody2D->setColor({1.f, 1.f, 1.f, 1.f}, vIndex2);
-          }
-        }
-        // solve tri-point collision constraint for each tri-point pair
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          const auto& aabbs = softBody2D->getAABBs();
-          for (auto triId = 0; triId < aabbs.size(); triId++) {
-            std::vector<std::pair<uint32_t, uint32_t>> queryIds;
-            simulation6.spatialHash->queryTri(aabbs[triId], queryIds);
-            uint32_t vIndex0 = softBody2D->getTriVertexIndex(triId, 0);
-            uint32_t vIndex1 = softBody2D->getTriVertexIndex(triId, 1);
-            uint32_t vIndex2 = softBody2D->getTriVertexIndex(triId, 2);
-            glm::dvec3 p0(softBody2D->getPositions()[vIndex0]);
-            glm::dvec3 p1(softBody2D->getPositions()[vIndex1]);
-            glm::dvec3 p2(softBody2D->getPositions()[vIndex2]);
-            double invMass0 = softBody2D->getInvMasses()[vIndex0];
-            double invMass1 = softBody2D->getInvMasses()[vIndex1];
-            double invMass2 = softBody2D->getInvMasses()[vIndex2];
-            for (const auto& item : queryIds) {
-              uint32_t objectIndex;
-              uint32_t vIndex;
-              std::tie(objectIndex, vIndex) = item;
-              if (objectIndex == i) {
-                // self-collision
-                continue;
-                // same triangle
-                if (vIndex == vIndex0 || vIndex == vIndex1 ||
-                    vIndex == vIndex2) {
-                  continue;
-                }
-              }
-              vge::SoftBody2D* collisionBody =
-                  simulation6.softBodies[objectIndex];
-              glm::dvec3 p(collisionBody->getPositions()[vIndex]);
-              // TODO: intersection test or
-              // test in solve constraint using barycentric coords
-              double invMass = collisionBody->getInvMasses()[vIndex];
-
-              glm::dvec3 corr, corr0, corr1, corr2;
-              if (solveTrianglePointDistanceConstraint(
-                      p, p0, p1, p2, invMass, invMass0, invMass1, invMass2, 0.0,
-                      opts.collisionStiffness, corr, corr0, corr1, corr2)) {
-                // collisionBody->setColor({0.f, 0.f, 1.f, 1.f}, vIndex);
-                softBody2D->setColor({1.f, 0.f, 0.f, 1.f}, vIndex0);
-                softBody2D->setColor({1.f, 0.f, 0.f, 1.f}, vIndex1);
-                softBody2D->setColor({1.f, 0.f, 0.f, 1.f}, vIndex2);
-                // collisionBody->correctPos(p + corr, vIndex);
-                // softBody2D->correctPos(p0 + corr0, vIndex0);
-                // softBody2D->correctPos(p1 + corr1, vIndex1);
-                // softBody2D->correctPos(p2 + corr2, vIndex2);
-                const std::vector<uint32_t>& surfaceIndices =
-                    softBody2D->getSurfaceIndices();
-                int intersectionSurfaceIndex = -1;
-                glm::dvec2 intersectionPt;
-                for (auto surfaceIndex = 0;
-                     surfaceIndex < surfaceIndices.size() / 2; surfaceIndex++) {
-                  const auto& surfacePt0 =
-                      softBody2D
-                          ->getPositions()[surfaceIndices[surfaceIndex * 2]];
-                  const auto& surfacePt1 =
-                      softBody2D->getPositions()
-                          [surfaceIndices[surfaceIndex * 2 + 1]];
-
-                  // intersection test
-                  if (checkLineIntersection2D(
-                          p, collisionBody->getPositions()[0], surfacePt0,
-                          surfacePt1, intersectionPt)) {
-                    intersectionSurfaceIndex = surfaceIndex;
-                    break;
-                  }
-                }
-                // assert(intersectionSurfaceIndex != -1);
-
-                if (intersectionSurfaceIndex != -1) {
-                  int surfaceEdgeIndex0 =
-                      surfaceIndices[intersectionSurfaceIndex * 2];
-                  int surfaceEdgeIndex1 =
-                      surfaceIndices[intersectionSurfaceIndex * 2 + 1];
-                  glm::dvec3 contactPos(intersectionPt, 0.0);
-
-                  if (solveEdgePointCollisionConstraint(
-                          p, softBody2D->getPositions()[surfaceEdgeIndex0],
-                          softBody2D->getPositions()[surfaceEdgeIndex1],
-                          invMass,
-                          softBody2D->getInvMasses()[surfaceEdgeIndex0],
-                          softBody2D->getInvMasses()[surfaceEdgeIndex1],
-                          contactPos, corr, corr0, corr1)) {
-                    collisionBody->correctPos(p + corr, vIndex);
-                    softBody2D->correctPos(
-                        softBody2D->getPositions()[surfaceEdgeIndex0] + corr0,
-                        surfaceEdgeIndex0);
-                    softBody2D->correctPos(
-                        softBody2D->getPositions()[surfaceEdgeIndex1] + corr1,
-                        surfaceEdgeIndex1);
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        for (auto i = 0; i < n; i++) {
-          vge::SoftBody2D* softBody2D = simulation6.softBodies[i];
-          softBody2D->postSolve(sdt);
-        }
-      }
-      // update buffer moved into render()
-    }
+    simulateSoftBodies(animationTimer);
   }
   if (opts.enableSimulation[6]) {
     uint32_t simulationIndex = 6;
@@ -3048,6 +2907,137 @@ void VgeExample::simulate() {
             (simulationParticles[i].pos - simulationParticles[i].prevPos) / sdt;
         simulationParticles[i].vel.w = mass;
       }
+    }
+  }
+}
+
+void VgeExample::simulateSoftBodies(const double deltaTime) {
+  const glm::dvec3 gravity{0.0, 10.0, 0.0};
+  const double sdt = deltaTime / static_cast<double>(opts.numSubsteps);
+  auto& softBodies = simulation6.softBodies;
+  for (auto step = 0; step < opts.numSubsteps; step++) {
+    for (vge::SoftBody2D* softBody2D : softBodies) {
+      softBody2D->preSolve(sdt, gravity, simulation2DSceneScale);
+      softBody2D->solve(sdt, opts.edgeCompliance, opts.areaCompliance,
+                        opts.collisionStiffness);
+      softBody2D->updateAABBs();
+    }
+    solveSoftBodyCollisions();
+    for (vge::SoftBody2D* softBody2D : softBodies) {
+      softBody2D->postSolve(sdt);
+    }
+  }
+}
+
+// Pushes every vertex inside a triangle of another body out of that body.
+void VgeExample::solveSoftBodyCollisions() {
+  auto& softBodies = simulation6.softBodies;
+  auto& spatialHash = *simulation6.spatialHash;
+  spatialHash.resetTable();
+  for (vge::SoftBody2D* softBody2D : softBodies) {
+    spatialHash.addPos(softBody2D->getPositions());
+  }
+  spatialHash.createPartialSum();
+  for (vge::SoftBody2D* softBody2D : softBodies) {
+    spatialHash.addTableEntries(softBody2D->getPositions());
+  }
+
+  // the triangles in a collision are drawn red
+  const glm::vec4 white{1.f, 1.f, 1.f, 1.f};
+  const glm::vec4 red{1.f, 0.f, 0.f, 1.f};
+  for (vge::SoftBody2D* softBody2D : softBodies) softBody2D->fillColor(white);
+
+  // Few triangles are near another body: only those need the spatial hash.
+  auto overlaps = [](const glm::dvec4& a, const glm::dvec4& b) {
+    return a.x <= b.y && b.x <= a.y && a.z <= b.w && b.z <= a.w;
+  };
+  std::vector<uint32_t>& neighbors = simulation6.neighbors;
+  auto findNeighbors = [&](uint32_t i) {
+    neighbors.clear();
+    for (uint32_t j = 0; j < softBodies.size(); j++) {
+      if (j != i &&
+          overlaps(softBodies[i]->getBounds(), softBodies[j]->getBounds())) {
+        neighbors.push_back(j);
+      }
+    }
+  };
+
+  for (uint32_t i = 0; i < softBodies.size(); i++) {
+    vge::SoftBody2D* softBody2D = softBodies[i];
+    findNeighbors(i);
+    const std::vector<glm::dvec3>& positions = softBody2D->getPositions();
+    const std::vector<double>& invMasses = softBody2D->getInvMasses();
+    const std::vector<uint32_t>& surfaceIndices =
+        softBody2D->getSurfaceIndices();
+    const auto& aabbs = softBody2D->getAABBs();
+    for (uint32_t triId = 0; triId < aabbs.size(); triId++) {
+      if (neighbors.empty()) break;
+      const uint32_t vIndex0 = softBody2D->getTriVertexIndex(triId, 0);
+      const uint32_t vIndex1 = softBody2D->getTriVertexIndex(triId, 1);
+      const uint32_t vIndex2 = softBody2D->getTriVertexIndex(triId, 2);
+      const glm::dvec3 p0(positions[vIndex0]);
+      const glm::dvec3 p1(positions[vIndex1]);
+      const glm::dvec3 p2(positions[vIndex2]);
+      // The stored box is older than the corrections made in this loop.
+      const glm::dvec3 triMin = glm::min(p0, glm::min(p1, p2));
+      const glm::dvec3 triMax = glm::max(p0, glm::max(p1, p2));
+      const glm::dvec4 triBox(triMin.x, triMax.x, triMin.y, triMax.y);
+      if (std::none_of(neighbors.begin(), neighbors.end(), [&](uint32_t j) {
+            return overlaps(triBox, softBodies[j]->getBounds());
+          })) {
+        continue;
+      }
+      bool corrected = false;
+
+      spatialHash.forEachInBox(
+          aabbs[triId], [&](uint32_t objectIndex, uint32_t vIndex) {
+            // no self-collision
+            if (objectIndex == i) return;
+            vge::SoftBody2D* collisionBody = softBodies[objectIndex];
+            const glm::dvec3 p(collisionBody->getPositions()[vIndex]);
+            // Most candidates end here, before the costly triangle test.
+            if (p.x < triMin.x || p.x > triMax.x || p.y < triMin.y ||
+                p.y > triMax.y) {
+              return;
+            }
+            const double invMass = collisionBody->getInvMasses()[vIndex];
+            glm::dvec3 corr, corr0, corr1, corr2;
+            if (!solveTrianglePointDistanceConstraint(
+                    p, p0, p1, p2, invMass, invMasses[vIndex0],
+                    invMasses[vIndex1], invMasses[vIndex2], 0.0,
+                    opts.collisionStiffness, corr, corr0, corr1, corr2)) {
+              return;
+            }
+            softBody2D->setColor(red, vIndex0);
+            softBody2D->setColor(red, vIndex1);
+            softBody2D->setColor(red, vIndex2);
+
+            // The vertex leaves through the surface edge that the line to the
+            // center of its own body crosses.
+            const glm::dvec2 center(collisionBody->getPositions()[0]);
+            for (size_t edge = 0; edge < surfaceIndices.size() / 2; edge++) {
+              const uint32_t edgeIndex0 = surfaceIndices[edge * 2];
+              const uint32_t edgeIndex1 = surfaceIndices[edge * 2 + 1];
+              const glm::dvec3 edgePos0(positions[edgeIndex0]);
+              const glm::dvec3 edgePos1(positions[edgeIndex1]);
+              glm::dvec2 intersectionPt;
+              if (!checkLineIntersection2D(p, center, edgePos0, edgePos1,
+                                           intersectionPt)) {
+                continue;
+              }
+              if (solveEdgePointCollisionConstraint(
+                      p, edgePos0, edgePos1, invMass, invMasses[edgeIndex0],
+                      invMasses[edgeIndex1], glm::dvec3(intersectionPt, 0.0),
+                      corr, corr0, corr1)) {
+                collisionBody->correctPos(p + corr, vIndex);
+                softBody2D->correctPos(edgePos0 + corr0, edgeIndex0);
+                softBody2D->correctPos(edgePos1 + corr1, edgeIndex1);
+                corrected = true;
+              }
+              break;
+            }
+          });
+      if (corrected) findNeighbors(i);  // the bounds have grown
     }
   }
 }
@@ -3647,7 +3637,7 @@ void SoftBody2D::solveAreas(const double dt, const double compliance) {
   // NOTE: check alpha value and increase precision to double.
   // NOTE: plot area against compliance to check compliance
   glm::dvec3 e3{0.f, 0.f, -1.f};
-  std::vector<glm::dvec3> grads(3);
+  std::array<glm::dvec3, 3> grads;
   for (auto i = 0; i < numTris; i++) {
     double w = 0.f;
     for (auto j = 0; j < 3; j++) {
@@ -3711,6 +3701,9 @@ void SoftBody2D::endGrab(const glm::dvec3 mousePos, const glm::dvec3 mouseVel) {
 }
 
 void SoftBody2D::updateAABBs() {
+  constexpr double kMax = std::numeric_limits<double>::max();
+  bounds = glm::dvec4(kMax, -kMax, kMax, -kMax);
+  for (const auto& p : pos) growBounds(p);
   for (auto i = 0; i < numTris; i++) {
     double xMin = std::numeric_limits<double>::max();
     double xMax = std::numeric_limits<double>::lowest();
@@ -3773,32 +3766,6 @@ void SpatialHash::addTableEntries(const std::vector<glm::dvec3>& positions) {
     cellEntries[cellStart[h]] = std::make_pair(objectIndex, i);
   }
   objectIndex++;
-}
-
-void SpatialHash::queryTri(
-    const glm::dvec4& aabb,
-    std::vector<std::pair<uint32_t, uint32_t>>& queryIds) {
-  queryIds.resize(0);
-  // aabb-> cellCoords -> hash -> start, end
-  // -> convert to object, index pair by binary search
-  int x0 = discreteCoord(aabb.x);
-  int x1 = discreteCoord(aabb.y);
-  int y0 = discreteCoord(aabb.z);
-  int y1 = discreteCoord(aabb.w);
-  int z0 = 0;
-  int z1 = 0;
-  for (auto xi = x0; xi <= x1; xi++) {
-    for (auto yi = y0; yi <= y1; yi++) {
-      for (auto zi = z0; zi <= z1; zi++) {
-        uint32_t h = hashDiscreteCoords(xi, yi, zi);
-        uint32_t start = cellStart[h];
-        uint32_t end = cellStart[h + 1];
-        for (auto i = start; i < end; i++) {
-          queryIds.push_back(cellEntries[i]);
-        }
-      }
-    }
-  }
 }
 
 uint32_t SpatialHash::hashDiscreteCoords(const int xi, const int yi,

@@ -4,8 +4,11 @@
 #include "vgeu_gltf.hpp"
 
 // std
+#include <algorithm>
+#include <array>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -59,7 +62,7 @@ struct SimpleModel {
 
 // https://github.com/matthias-research/pages/blob/master/tenMinutePhysics/10-softBodies.html
 class SoftBody2D {
- public:
+public:
   // triangle list
   SoftBody2D(const std::vector<SimpleModel::Vertex>& vertices,
              const std::vector<uint32_t>& indices,
@@ -89,12 +92,25 @@ class SoftBody2D {
     return triIds[triId * 3 + vId];
   };
 
-  void correctPos(const glm::dvec3 corr, uint32_t index) { pos[index] = corr; };
+  // Box (xMin, xMax, yMin, yMax) around all particles, see updateAABBs()
+  const glm::dvec4& getBounds() { return bounds; };
+
+  void correctPos(const glm::dvec3 corr, uint32_t index) {
+    pos[index] = corr;
+    growBounds(corr);
+  };
   void setColor(const glm::vec4 color, uint32_t index) {
     vertices[index].color = color;
   }
+  void fillColor(const glm::vec4& color) {
+    for (auto& vertex : vertices) vertex.color = color;
+  }
 
- private:
+private:
+  void growBounds(const glm::dvec3& p) {
+    bounds = glm::dvec4(std::min(bounds.x, p.x), std::max(bounds.y, p.x),
+                        std::min(bounds.z, p.y), std::max(bounds.w, p.y));
+  }
   double getTriArea(uint32_t triId);
   void initPhysics();
   void solveEdges(const double dt, const double compliance);
@@ -126,10 +142,11 @@ class SoftBody2D {
 
   // collision
   std::vector<glm::dvec4> aabbs;
+  glm::dvec4 bounds{0.0};
 };
 
 class SpatialHash {
- public:
+public:
   SpatialHash(const double spacing, const uint32_t maxNumObjects);
   void resetTable();
   // same adding order to addTableEntries()
@@ -137,12 +154,25 @@ class SpatialHash {
   void createPartialSum();
   // same adding order to addPos()
   void addTableEntries(const std::vector<glm::dvec3>& positions);
-  void query(const glm::dvec3 pos, int maxCellDistance,
-             std::vector<std::pair<uint32_t, uint32_t>>& queryIds);
-  void queryTri(const glm::dvec4& aabb,
-                std::vector<std::pair<uint32_t, uint32_t>>& queryIds);
+  // Calls func(object index, particle index) for the entries of all cells
+  // touched by aabb (xMin, xMax, yMin, yMax).
+  template <typename Func>
+  void forEachInBox(const glm::dvec4& aabb, const Func& func) {
+    const int x1 = discreteCoord(aabb.y);
+    const int y0 = discreteCoord(aabb.z);
+    const int y1 = discreteCoord(aabb.w);
+    for (int xi = discreteCoord(aabb.x); xi <= x1; xi++) {
+      for (int yi = y0; yi <= y1; yi++) {
+        const uint32_t h = hashDiscreteCoords(xi, yi, 0);
+        const uint32_t end = cellStart[h + 1];
+        for (uint32_t i = cellStart[h]; i < end; i++) {
+          func(cellEntries[i].first, cellEntries[i].second);
+        }
+      }
+    }
+  }
 
- private:
+private:
   uint32_t hashDiscreteCoords(const int xi, const int yi, const int zi);
   int discreteCoord(const double coord);
   uint32_t hashPos(const glm::dvec3& pos);
@@ -169,7 +199,7 @@ struct ModelInstance {
   // initial offset and scale
   vgeu::TransformComponent transform;
   uint32_t getVertexCount() const;
-  ModelInstance(){};
+  ModelInstance() {};
   ModelInstance(const ModelInstance& o) = delete;
   ModelInstance& operator=(const ModelInstance& other) = delete;
   ModelInstance(ModelInstance&& other);
@@ -248,7 +278,7 @@ struct VertexInfos {
 };
 
 class VgeExample : public VgeBase {
- public:
+public:
   VgeExample();
   ~VgeExample();
   virtual void initVulkan();
@@ -282,6 +312,8 @@ class VgeExample : public VgeBase {
   void prepareCompute();
 
   void simulate();
+  void simulateSoftBodies(double deltaTime);
+  void solveSoftBodyCollisions();
   void handleBallCollision(uint32_t simulationIndex, uint32_t ballIndex1,
                            uint32_t ballIndex2, float restitution);
   void handleWallCollision(uint32_t simulationIndex, uint32_t ballIndex,
@@ -430,6 +462,7 @@ class VgeExample : public VgeBase {
 
   // sim index x particle nums
   std::unordered_map<int, std::vector<Particle>> simulationsParticles;
+  std::optional<int> onlySimulation;
   float simulation2DSceneScale = 10.f;
   std::vector<uint32_t> simulationsNumParticles{10, 50, 5, 2, 8, 2, 5};
   const std::vector<uint32_t> kSimulationsMinNumParticles{1, 1, 1, 2, 6, 1, 5};
@@ -445,7 +478,10 @@ class VgeExample : public VgeBase {
     std::unique_ptr<SpatialHash> spatialHash;
     // raw ptrs without ownership
     std::vector<vge::SoftBody2D*> softBodies;
-    std::vector<vge::ModelInstance*> softBodyInstances;
+    // indices into modelInstances
+    std::vector<size_t> softBodyInstances;
+    // bodies near the one being solved
+    std::vector<uint32_t> neighbors;
   } simulation6;
 
   // simulation7
