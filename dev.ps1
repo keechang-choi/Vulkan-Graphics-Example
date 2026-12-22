@@ -7,13 +7,14 @@
   .\dev build pbr -Toolchain msvc         # one example
   .\dev run cloth --width 800          # build and run, the rest goes to the example
   .\dev run cloth -Config Release
+  .\dev shot pbr --frames 120          # render without a window to screenshots/pbr.png
   .\dev list                           # examples and presets
   .\dev clean -Toolchain msvc             # delete build/msvc
 
   Set $env:VGE_TOOLCHAIN to change the default toolchain (a configure preset name).
 #>
 param(
-    [Parameter(Position = 0)] [ValidateSet('build', 'run', 'list', 'clean', 'help')]
+    [Parameter(Position = 0)] [ValidateSet('build', 'run', 'shot', 'list', 'clean', 'help')]
     [string] $Command = 'help',
     [Parameter(Position = 1)] [string] $Example,
     [string] $Toolchain = ($env:VGE_TOOLCHAIN ? $env:VGE_TOOLCHAIN : 'clang-windows'),
@@ -52,6 +53,16 @@ try {
             $exe = Resolve-Path "build/$Toolchain/bin/$Config/$Example.exe"
             Set-Location build  # imgui.ini is written to the working directory
             & $exe @ExampleArgs
+            exit $LASTEXITCODE
+        }
+        'shot' {
+            if (-not $Example) { throw "Usage: .\dev shot <example>. Available: $($examples -join ', ')" }
+            Invoke-Build
+            New-Item -ItemType Directory -Force screenshots | Out-Null
+            $png = "screenshots/$Example.png"
+            & "build/$Toolchain/bin/$Config/$Example.exe" --headless --screenshot $png @ExampleArgs
+            if ($LASTEXITCODE -eq 2) { Write-Warning 'Validation errors, see above' }
+            elseif ($LASTEXITCODE -eq 0) { "Saved $png" }
             exit $LASTEXITCODE
         }
         'list' {

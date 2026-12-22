@@ -65,11 +65,31 @@ On Windows, [dev.ps1](dev.ps1) (PowerShell 7) shortens these commands:
 .\dev build                    # all examples with the default preset (clang-windows Debug)
 .\dev run cloth                # build and run one example
 .\dev run cloth -Toolchain msvc -Config Release --width 800
+.\dev shot pbr                 # render without a window to screenshots/pbr.png
 .\dev list                     # examples and presets
 .\dev clean                    # delete the build directory of a preset
 ```
 Set `VGE_TOOLCHAIN` to change the default preset. Shaders are compiled to
 `build/<preset>/shaders` as part of the build.
+
+## 4. Run without a window
+
+Every example can render offscreen and write the last frame to a PNG file, for
+example to check a change in a script:
+```
+<example> --headless --frames 120 --screenshot out.png
+```
+| Option | |
+| --- | --- |
+| `--headless` | no window; 60 frames, a fixed time step of 1/60 s and no UI by default |
+| `--frames N` | exit after N frames (with a window as well) and print the average frame time |
+| `--screenshot file.png` | write the last frame |
+| `--fixed-dt s` | constant time step |
+| `--ui`, `--no-ui` | show or hide the UI |
+
+The exit code is 2 if the validation layer (Debug builds) reported errors. The
+file only ever contains the image rendered by the example, not the desktop.
+`--help` lists the options of an example, e.g. `pbd --only 6 --soft-bodies 100`.
 
 # [Examples](src/examples)
 
