@@ -11,6 +11,7 @@
 
 // std
 #include <iostream>
+#include <set>
 
 namespace vgeu {
 
@@ -43,7 +44,8 @@ VgeuAllocator::~VgeuAllocator() {
 VgeuBuffer::VgeuBuffer(VmaAllocator allocator, vk::DeviceSize instanceSize,
                        uint32_t instanceCount, vk::BufferUsageFlags usageFlags,
                        VmaMemoryUsage memUsage,
-                       VmaAllocationCreateFlags allocCreateFlags)
+                       VmaAllocationCreateFlags allocCreateFlags,
+                       const std::vector<uint32_t>& sharingQueueFamilies)
     : allocator(allocator),
       instanceSize(instanceSize),
       instanceCount(instanceCount),
@@ -53,6 +55,15 @@ VgeuBuffer::VgeuBuffer(VmaAllocator allocator, vk::DeviceSize instanceSize,
   vkBufferCI.size = bufferSize;
   vkBufferCI.usage = static_cast<VkBufferUsageFlags>(usageFlags);
   vkBufferCI.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  const std::set<uint32_t> uniqueFamilies(sharingQueueFamilies.begin(),
+                                          sharingQueueFamilies.end());
+  const std::vector<uint32_t> families(uniqueFamilies.begin(),
+                                       uniqueFamilies.end());
+  if (families.size() > 1) {
+    vkBufferCI.sharingMode = VK_SHARING_MODE_CONCURRENT;
+    vkBufferCI.queueFamilyIndexCount = static_cast<uint32_t>(families.size());
+    vkBufferCI.pQueueFamilyIndices = families.data();
+  }
 
   VmaAllocationCreateInfo allocCI{};
   allocCI.usage = memUsage;
@@ -67,6 +78,10 @@ VgeuBuffer::VgeuBuffer(VmaAllocator allocator, vk::DeviceSize instanceSize,
 VgeuBuffer::~VgeuBuffer() {
   vmaDestroyBuffer(allocator, static_cast<VkBuffer>(buffer), alloc);
 }
+void VgeuBuffer::invalidate() const {
+  vmaInvalidateAllocation(allocator, alloc, 0, VK_WHOLE_SIZE);
+}
+
 vk::DescriptorBufferInfo VgeuBuffer::descriptorInfo(vk::DeviceSize size,
                                                     vk::DeviceSize offset) {
   return vk::DescriptorBufferInfo(buffer, offset, size);

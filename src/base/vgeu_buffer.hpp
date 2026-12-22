@@ -2,6 +2,8 @@
 
 // libs
 #include <vulkan/vulkan.h>
+
+#include <vector>
 //
 // #define VMA_VULKAN_VERSION 1003000
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
@@ -35,10 +37,12 @@ private:
 
 class VgeuBuffer {
 public:
+  // sharingQueueFamilies: families that use the buffer without ownership
+  // transfers. Repeated ones are ignored.
   VgeuBuffer(VmaAllocator allocator, vk::DeviceSize instanceSize,
              uint32_t instanceCount, vk::BufferUsageFlags usageFlags,
-             VmaMemoryUsage memUsage,
-             VmaAllocationCreateFlags allocCreateFlags);
+             VmaMemoryUsage memUsage, VmaAllocationCreateFlags allocCreateFlags,
+             const std::vector<uint32_t>& sharingQueueFamilies = {});
   ~VgeuBuffer();
 
   VgeuBuffer(const VgeuBuffer&) = delete;
@@ -48,6 +52,8 @@ public:
                                           vk::DeviceSize offset = 0);
 
   vk::Buffer getBuffer() const { return buffer; }
+  // Before reading data written by the GPU: the memory may not be coherent.
+  void invalidate() const;
   void* getMappedData() const { return allocInfo.pMappedData; }
   vk::DeviceSize getBufferSize() const { return bufferSize; }
   uint32_t getInstanceCount() const { return instanceCount; }

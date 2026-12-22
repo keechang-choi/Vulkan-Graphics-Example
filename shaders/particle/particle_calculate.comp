@@ -31,8 +31,8 @@ layout (set = 0, binding = 2) uniform UBO
 	float gravity;
 	float power;
 	float soften;
-	float tailTimer;
-	uint tailSize;
+	int tailWriteSlot; // -1: do not record the position in this frame
+	uint numTailSlots;
 } ubo;
 
 layout (constant_id = 0) const int SHARED_DATA_SIZE = 512;
@@ -100,18 +100,27 @@ void stepInput(in uint index, out vec4 outPos, out vec4 outVel){
 	outPos.w = particles[index].pos.w;
 }
 
+// Sums the pull of all particles in sharedData. INV_DENOMINATOR is a function
+// of d = squared distance + soften.
+#define ACCUMULATE(INV_DENOMINATOR) \
+	for (int j = 0; j < SHARED_DATA_SIZE; j++) { \
+		vec4 other = sharedData[j]; \
+		vec3 r = other.xyz - position.xyz; \
+		float d = dot(r, r) + ubo.soften; \
+		acceleration += (other.w * (INV_DENOMINATOR)) * r; \
+	}
+
 void main() 
 {
 	// Current SSBO index
 	uint index = gl_GlobalInvocationID.x;
-	// should not return early for barrier
-	// if (index >= ubo.particleCount) 
-	// 	return;	
-
 	vec4 position; 
 	vec4 velocity; 
-	stepInput(index, position, velocity);
-	vec4 acceleration = vec4(0.0);
+	// The last work group may reach past the end, but has to take part in the
+	// barriers and in sharing the data.
+	bool inRange = index < ubo.particleCount;
+	stepInput(inRange ? index : 0, position, velocity);
+	vec3 acceleration = vec3(0.0);
 
 	for (int i = 0; i < ubo.particleCount; i += SHARED_DATA_SIZE)
 	{
@@ -131,26 +140,30 @@ void main()
 		memoryBarrierShared();
 		barrier();
 
-		for (int j = 0; j < gl_WorkGroupSize.x; j++)
-		{
-			vec4 other = sharedData[j];
-			vec3 r = other.xyz - position.xyz;
-			acceleration.xyz +=  (ubo.gravity * other.w / pow(dot(r, r) + ubo.soften, ubo.power)) * r;
+		// pow() is slow, so not for the usual exponents
+		if (ubo.power == 1.0) {
+			ACCUMULATE(1.0 / d)
+		} else if (ubo.power == 1.5) {
+			ACCUMULATE(inversesqrt(d * d * d))
+		} else {
+			ACCUMULATE(pow(d, -ubo.power))
 		}
 
 		// memoryBarrierShared();
 		barrier();
 	}
+	if (!inRange) return;
+	acceleration *= ubo.gravity;
 
 	if(INTEGRATOR == 6){
-		particles[index].vk[INTEGRATE_STEP-1].xyz = velocity.xyz + o2d[INTEGRATE_STEP-1] * acceleration.xyz * ubo.dt;
+		particles[index].vk[INTEGRATE_STEP-1].xyz = velocity.xyz + o2d[INTEGRATE_STEP-1] * acceleration * ubo.dt;
 		particles[index].pk[INTEGRATE_STEP-1].xyz = position.xyz + o2c[INTEGRATE_STEP] * particles[index].vk[INTEGRATE_STEP-1].xyz * ubo.dt; 
 	}else if(INTEGRATOR == 8){
-		particles[index].vk[INTEGRATE_STEP-1].xyz = velocity.xyz + o4d[INTEGRATE_STEP-1] * acceleration.xyz * ubo.dt;
+		particles[index].vk[INTEGRATE_STEP-1].xyz = velocity.xyz + o4d[INTEGRATE_STEP-1] * acceleration * ubo.dt;
 		particles[index].pk[INTEGRATE_STEP-1].xyz = position.xyz + o4c[INTEGRATE_STEP] * particles[index].vk[INTEGRATE_STEP-1].xyz * ubo.dt; 
 	}else{
 		// RK step output
 		particles[index].pk[INTEGRATE_STEP-1].xyz = ubo.dt * velocity.xyz; 
-		particles[index].vk[INTEGRATE_STEP-1].xyz = ubo.dt * acceleration.xyz;
+		particles[index].vk[INTEGRATE_STEP-1].xyz = ubo.dt * acceleration;
 	}
 }

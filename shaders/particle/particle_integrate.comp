@@ -35,17 +35,13 @@ layout (binding = 2) uniform UBO
 	float gravity;
 	float power;
 	float soften;
-	float tailTimer;
-	uint tailSize;
+	int tailWriteSlot; // -1: do not record the position in this frame
+	uint numTailSlots;
 } ubo;
 
 
-layout(std430, binding = 3) readonly buffer TailSSBOIn
-{
-   TailElt tailsIn[ ];
-};
-
-layout(std430, binding = 4) buffer TailSSBO
+// Ring buffer of the past positions, numTailSlots per particle
+layout(std430, binding = 3) writeonly buffer TailSSBO
 {
    TailElt tails[ ];
 };
@@ -98,18 +94,7 @@ void main()
 		particles[index].vel.xyz = particles[index].vk[3].xyz;
 	}
 	// tail update in compute shader
-	if(ubo.tailSize > 0){
-		const float eps = 0.00001;
-		if(abs(ubo.tailTimer) < eps){
-			for(int i=0;i<ubo.tailSize-1;i++){
-				tails[index*ubo.tailSize + i+1].pos = tailsIn[index*ubo.tailSize + i].pos;
-			}
-			tails[index*ubo.tailSize + 0].pos.xyz = particles[index].pos.xyz;
-			tails[index*ubo.tailSize + 0].pos.w = particles[index].vel.w;
-		}else{
-			for(int i=0;i<ubo.tailSize;i++){
-				tails[index*ubo.tailSize + i].pos = tailsIn[index*ubo.tailSize + i].pos;
-			}
-		}
+	if(ubo.tailWriteSlot >= 0){
+		tails[index*ubo.numTailSlots + ubo.tailWriteSlot].pos = vec4(particles[index].pos.xyz, particles[index].vel.w);
 	}
 }

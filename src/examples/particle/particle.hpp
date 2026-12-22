@@ -22,6 +22,8 @@ struct GlobalUbo {
   glm::vec2 screenDim;
   // point min size, max size
   glm::vec2 pointSize{1.f, 64.f};
+  // slot of the newest position, slots per particle
+  glm::uvec2 tailRing{0u, 1u};
 };
 
 // NOTE: for current animation implementation,
@@ -91,7 +93,7 @@ struct AnimatedVertex {
   glm::vec4 tangent;
 };
 class VgeExample : public VgeBase {
- public:
+public:
   VgeExample();
   ~VgeExample();
   virtual void initVulkan();
@@ -160,6 +162,8 @@ class VgeExample : public VgeBase {
   struct {
     uint32_t queueFamilyIndex;
     std::vector<std::unique_ptr<vgeu::VgeuBuffer>> storageBuffers;
+    // host-visible copies of the first particles, for the plot
+    std::vector<std::unique_ptr<vgeu::VgeuBuffer>> readbackBuffers;
     std::vector<std::unique_ptr<vgeu::VgeuBuffer>> uniformBuffers;
     vk::raii::Queue queue = nullptr;
     vk::raii::CommandPool cmdPool = nullptr;
@@ -199,8 +203,9 @@ class VgeExample : public VgeBase {
       float gravity;
       float power;
       float soften;
-      float tailTimer;
-      uint32_t tailSize;
+      // -1: do not record the positions in this frame
+      int32_t tailWriteSlot;
+      uint32_t numTailSlots;
     } ubo;
 
   } compute;
@@ -225,15 +230,19 @@ class VgeExample : public VgeBase {
   float power = 1.0f;
   float soften = 0.001;
 
-  // vertex buffer ->
-  // NOTE: to use this data for vertex buffer,
-  // change also vertexSCI to be consistent with offsetof()
   struct TailElt {
     // xyz,w=packedColor
     glm::vec4 pos{0.f};
   };
-  std::vector<TailElt> tailData;
-  std::vector<std::unique_ptr<vgeu::VgeuBuffer>> tailBuffers;
+  // Ring buffer of past positions for each particle, shared by all frames. The
+  // additional slots keep the slot being written out of the tails that earlier
+  // frames in flight still draw.
+  std::unique_ptr<vgeu::VgeuBuffer> tailBuffer;
+  uint32_t numTailSlots() const {
+    return static_cast<uint32_t>(tailSize + MAX_CONCURRENT_FRAMES);
+  }
+  uint32_t tailHead = 0;
+  bool sampleTail = false;
   std::vector<uint32_t> tailIndices;
   std::unique_ptr<vgeu::VgeuBuffer> tailIndexBuffer;
 
@@ -241,7 +250,6 @@ class VgeExample : public VgeBase {
   float tailTimer = -1.f;
   size_t tailSize = 30;
   float tailSampleTime = 0.05f;
-  VertexInfos tailVertexInfos;
 
   Options opts{};
   int values_offset = 0;
@@ -254,8 +262,13 @@ class VgeExample : public VgeBase {
   float min_energy = std::numeric_limits<float>::max();
   std::vector<float> energyValues = std::vector<float>(1000, energy);
 
+  static constexpr uint32_t kNumPlottedParticles = 2;
   uint32_t attractionType = 0u;
   uint32_t desiredSharedDataSize = 256u;
   uint32_t sharedDataSize;
+  // The local size of all compute shaders is sharedDataSize.
+  uint32_t workGroupCount(uint32_t count) const {
+    return (count + sharedDataSize - 1) / sharedDataSize;
+  }
 };
 }  // namespace vge

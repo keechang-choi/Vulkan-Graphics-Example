@@ -181,9 +181,6 @@ void VgeExample::prepareCompute() {
       layoutBindings.emplace_back(3 /* binding */,
                                   vk::DescriptorType::eStorageBuffer, 1,
                                   vk::ShaderStageFlagBits::eCompute);
-      layoutBindings.emplace_back(4 /* binding */,
-                                  vk::DescriptorType::eStorageBuffer, 1,
-                                  vk::ShaderStageFlagBits::eCompute);
 
       vk::DescriptorSetLayoutCreateInfo layoutCI(
           vk::DescriptorSetLayoutCreateFlags{}, layoutBindings);
@@ -240,12 +237,11 @@ void VgeExample::prepareCompute() {
     storageBufferInfos.reserve(compute.descriptorSets.size());
     std::vector<vk::DescriptorBufferInfo> uniformBufferInfos;
     uniformBufferInfos.reserve(compute.descriptorSets.size());
-    std::vector<vk::DescriptorBufferInfo> tailStorageBufferInfos;
-    tailStorageBufferInfos.reserve(compute.descriptorSets.size());
+    const vk::DescriptorBufferInfo tailBufferInfo =
+        tailBuffer->descriptorInfo();
     for (size_t i = 0; i < compute.descriptorSets.size(); i++) {
       storageBufferInfos.push_back(compute.storageBuffers[i]->descriptorInfo());
       uniformBufferInfos.push_back(compute.uniformBuffers[i]->descriptorInfo());
-      tailStorageBufferInfos.push_back(tailBuffers[i]->descriptorInfo());
     }
     std::vector<vk::WriteDescriptorSet> writeDescriptorSets;
     writeDescriptorSets.reserve(compute.descriptorSets.size());
@@ -266,12 +262,7 @@ void VgeExample::prepareCompute() {
 
       writeDescriptorSets.emplace_back(
           *compute.descriptorSets[i], 3 /*binding*/, 0,
-          vk::DescriptorType::eStorageBuffer, nullptr,
-          tailStorageBufferInfos[prevFrameIdx]);
-      writeDescriptorSets.emplace_back(*compute.descriptorSets[i],
-                                       4 /*binding*/, 0,
-                                       vk::DescriptorType::eStorageBuffer,
-                                       nullptr, tailStorageBufferInfos[i]);
+          vk::DescriptorType::eStorageBuffer, nullptr, tailBufferInfo);
     }
     device.updateDescriptorSets(writeDescriptorSets, nullptr);
   }
@@ -751,6 +742,10 @@ void VgeExample::createStorageBuffers() {
   }
 
   compute.ubo.particleCount = particles.size();
+  // The graphics queue draws a buffer while the compute queue already reads it
+  // as the previous state.
+  const std::vector<uint32_t> queueFamilies{graphics.queueFamilyIndex,
+                                            compute.queueFamilyIndex};
   // ssbo staging
   {
     vgeu::VgeuBuffer stagingBuffer(
@@ -765,11 +760,18 @@ void VgeExample::createStorageBuffers() {
       compute.storageBuffers[i] = std::make_unique<vgeu::VgeuBuffer>(
           globalAllocator->getAllocator(), sizeof(Particle), particles.size(),
           vk::BufferUsageFlagBits::eVertexBuffer |
+              vk::BufferUsageFlagBits::eTransferSrc |
               vk::BufferUsageFlagBits::eTransferDst |
               vk::BufferUsageFlagBits::eStorageBuffer,
+          VMA_MEMORY_USAGE_AUTO, 0, queueFamilies);
+      compute.readbackBuffers.push_back(std::make_unique<vgeu::VgeuBuffer>(
+          globalAllocator->getAllocator(), sizeof(Particle),
+          kNumPlottedParticles, vk::BufferUsageFlagBits::eTransferDst,
           VMA_MEMORY_USAGE_AUTO,
-          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-              VMA_ALLOCATION_CREATE_MAPPED_BIT);
+          VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+              VMA_ALLOCATION_CREATE_MAPPED_BIT));
+      std::memcpy(compute.readbackBuffers[i]->getMappedData(), particles.data(),
+                  compute.readbackBuffers[i]->getBufferSize());
     }
     vgeu::oneTimeSubmit(
         device, commandPool, queue,
@@ -779,81 +781,42 @@ void VgeExample::createStorageBuffers() {
                 stagingBuffer.getBuffer(),
                 compute.storageBuffers[i]->getBuffer(),
                 vk::BufferCopy(0, 0, stagingBuffer.getBufferSize()));
-            // TODO: pipeline barrier to the compute queue?
-            // TODO: check spec and exs for ownership transfer
-            // release
-            if (graphics.queueFamilyIndex != compute.queueFamilyIndex) {
-              vk::BufferMemoryBarrier bufferBarrier(
-                  vk::AccessFlagBits::eTransferWrite, vk::AccessFlags{},
-                  graphics.queueFamilyIndex, compute.queueFamilyIndex,
-                  compute.storageBuffers[i]->getBuffer(), 0ull,
-                  compute.storageBuffers[i]->getBufferSize());
-              cmdBuffer.pipelineBarrier(
-                  vk::PipelineStageFlagBits::eTransfer,
-                  vk::PipelineStageFlagBits::eBottomOfPipe,
-                  vk::DependencyFlags{}, nullptr, bufferBarrier, nullptr);
-            }
           }
         });
   }
 
   // tail
   {
-    if (tailSize > 0) {
-      tailData.resize(numParticles * tailSize);
-      for (size_t i = 0; i < numParticles; i++) {
-        for (size_t j = 0; j < tailSize; j++) {
-          tailData[i * tailSize + j].pos = particles[i].pos;
-          tailData[i * tailSize + j].pos.w = particles[i].vel.w;
-        }
-      }
-    } else {
-      // dummy data
-      tailData.resize(1);
-    }
+    // At least one element, because the descriptors need a buffer.
+    const size_t numElements =
+        std::max<size_t>(1, tailSize > 0 ? numParticles * numTailSlots() : 0);
     vgeu::VgeuBuffer tailStagingBuffer(
-        globalAllocator->getAllocator(), sizeof(TailElt), tailData.size(),
-        vk::BufferUsageFlagBits::eVertexBuffer |
-            vk::BufferUsageFlagBits::eStorageBuffer |
-            vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO,
+        globalAllocator->getAllocator(), sizeof(TailElt), numElements,
+        vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
             VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    std::memcpy(tailStagingBuffer.getMappedData(), tailData.data(),
-                tailStagingBuffer.getBufferSize());
-
-    tailBuffers.resize(MAX_CONCURRENT_FRAMES);
-    for (size_t i = 0; i < tailBuffers.size(); i++) {
-      tailBuffers[i] = std::make_unique<vgeu::VgeuBuffer>(
-          globalAllocator->getAllocator(), sizeof(TailElt), tailData.size(),
-          vk::BufferUsageFlagBits::eVertexBuffer |
-              vk::BufferUsageFlagBits::eStorageBuffer |
-              vk::BufferUsageFlagBits::eTransferDst,
-          VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT);
+    if (tailSize > 0) {
+      auto* tails = static_cast<TailElt*>(tailStagingBuffer.getMappedData());
+      for (size_t i = 0; i < numParticles; i++) {
+        const TailElt start{
+            glm::vec4(glm::vec3(particles[i].pos), particles[i].vel.w)};
+        std::fill_n(tails + i * numTailSlots(), numTailSlots(), start);
+      }
     }
+
+    tailBuffer = std::make_unique<vgeu::VgeuBuffer>(
+        globalAllocator->getAllocator(), sizeof(TailElt), numElements,
+        vk::BufferUsageFlagBits::eStorageBuffer |
+            vk::BufferUsageFlagBits::eTransferDst,
+        VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+        queueFamilies);
 
     vgeu::oneTimeSubmit(
         device, commandPool, queue,
         [&](const vk::raii::CommandBuffer& cmdBuffer) {
-          for (size_t i = 0; i < tailBuffers.size(); i++) {
-            cmdBuffer.copyBuffer(
-                tailStagingBuffer.getBuffer(), tailBuffers[i]->getBuffer(),
-                vk::BufferCopy(0, 0, tailStagingBuffer.getBufferSize()));
-            // TODO: pipeline barrier to the compute queue?
-            // TODO: check spec and exs for ownership transfer
-            // release
-            if (graphics.queueFamilyIndex != compute.queueFamilyIndex) {
-              vk::BufferMemoryBarrier bufferBarrier(
-                  vk::AccessFlagBits::eTransferWrite, vk::AccessFlags{},
-                  graphics.queueFamilyIndex, compute.queueFamilyIndex,
-                  tailBuffers[i]->getBuffer(), 0ull,
-                  tailBuffers[i]->getBufferSize());
-              cmdBuffer.pipelineBarrier(
-                  vk::PipelineStageFlagBits::eTransfer,
-                  vk::PipelineStageFlagBits::eBottomOfPipe,
-                  vk::DependencyFlags{}, nullptr, bufferBarrier, nullptr);
-            }
-          }
+          cmdBuffer.copyBuffer(
+              tailStagingBuffer.getBuffer(), tailBuffer->getBuffer(),
+              vk::BufferCopy(0, 0, tailStagingBuffer.getBufferSize()));
         });
   }
 
@@ -950,19 +913,6 @@ void VgeExample::createVertexSCI() {
   vertexInfos.vertexInputSCI = vk::PipelineVertexInputStateCreateInfo(
       vk::PipelineVertexInputStateCreateFlags{},
       vertexInfos.bindingDescriptions, vertexInfos.attributeDescriptions);
-
-  // tail
-  tailVertexInfos.bindingDescriptions.emplace_back(
-      0 /*binding*/, sizeof(TailElt), vk::VertexInputRate::eVertex);
-
-  tailVertexInfos.attributeDescriptions.emplace_back(
-      0 /*location*/, 0 /* binding */, vk::Format::eR32G32B32A32Sfloat,
-      offsetof(TailElt, pos));
-
-  tailVertexInfos.vertexInputSCI = vk::PipelineVertexInputStateCreateInfo(
-      vk::PipelineVertexInputStateCreateFlags{},
-      tailVertexInfos.bindingDescriptions,
-      tailVertexInfos.attributeDescriptions);
 }
 
 void VgeExample::setupDynamicUbo() {
@@ -1130,7 +1080,7 @@ void VgeExample::createDescriptorPool() {
   poolSizes.emplace_back(vk::DescriptorType::eStorageBuffer,
                          MAX_CONCURRENT_FRAMES * 2 +
                              MAX_CONCURRENT_FRAMES * modelInstances.size() * 2 +
-                             MAX_CONCURRENT_FRAMES * 2);
+                             MAX_CONCURRENT_FRAMES * 2 /*tail*/);
   // NOTE: need to check flag
   vk::DescriptorPoolCreateInfo descriptorPoolCI(
       vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
@@ -1146,10 +1096,13 @@ void VgeExample::createDescriptorSetLayout() {
 
   // set 0
   {
-    vk::DescriptorSetLayoutBinding layoutBinding(
-        0, vk::DescriptorType::eUniformBuffer, 1,
-        vk::ShaderStageFlagBits::eVertex);
-    vk::DescriptorSetLayoutCreateInfo layoutCI({}, 1, &layoutBinding);
+    std::vector<vk::DescriptorSetLayoutBinding> layoutBindings;
+    layoutBindings.emplace_back(0, vk::DescriptorType::eUniformBuffer, 1,
+                                vk::ShaderStageFlagBits::eVertex);
+    // tails
+    layoutBindings.emplace_back(1, vk::DescriptorType::eStorageBuffer, 1,
+                                vk::ShaderStageFlagBits::eVertex);
+    vk::DescriptorSetLayoutCreateInfo layoutCI({}, layoutBindings);
     graphics.globalUboDescriptorSetLayout =
         vk::raii::DescriptorSetLayout(device, layoutCI);
     setLayouts.push_back(*graphics.globalUboDescriptorSetLayout);
@@ -1173,7 +1126,9 @@ void VgeExample::createDescriptorSets() {
     std::vector<vk::DescriptorBufferInfo> bufferInfos;
     bufferInfos.reserve(graphics.globalUniformBuffers.size());
     std::vector<vk::WriteDescriptorSet> writeDescriptorSets;
-    writeDescriptorSets.reserve(graphics.globalUniformBuffers.size());
+    writeDescriptorSets.reserve(graphics.globalUniformBuffers.size() * 2);
+    const vk::DescriptorBufferInfo tailBufferInfo =
+        tailBuffer->descriptorInfo();
     for (int i = 0; i < graphics.globalUniformBuffers.size(); i++) {
       // copy
       bufferInfos.push_back(graphics.globalUniformBuffers[i]->descriptorInfo());
@@ -1181,6 +1136,9 @@ void VgeExample::createDescriptorSets() {
       writeDescriptorSets.emplace_back(*graphics.globalUboDescriptorSets[i], 0,
                                        0, vk::DescriptorType::eUniformBuffer,
                                        nullptr, bufferInfos.back());
+      writeDescriptorSets.emplace_back(*graphics.globalUboDescriptorSets[i], 1,
+                                       0, vk::DescriptorType::eStorageBuffer,
+                                       nullptr, tailBufferInfo);
     }
     device.updateDescriptorSets(writeDescriptorSets, nullptr);
   }
@@ -1260,10 +1218,8 @@ void VgeExample::createPipelines() {
   graphics.pipeline =
       vk::raii::Pipeline(device, pipelineCache, graphicsPipelineCI);
   {
-    vertexInputSCI.setVertexBindingDescriptions(
-        tailVertexInfos.bindingDescriptions);
-    vertexInputSCI.setVertexAttributeDescriptions(
-        tailVertexInfos.attributeDescriptions);
+    // tail.vert reads the tail buffer itself
+    vertexInputSCI = vk::PipelineVertexInputStateCreateInfo();
     // primitive restart enabled
     inputAssemblySCI.topology = vk::PrimitiveTopology::eLineStrip;
     inputAssemblySCI.primitiveRestartEnable = true;
@@ -1306,8 +1262,9 @@ void VgeExample::draw() {
 
   // NOTE: temporary reading ssbo, need fence for synch
   {
-    const Particle* ps = static_cast<Particle*>(
-        compute.storageBuffers[currentFrameIndex]->getMappedData());
+    compute.readbackBuffers[currentFrameIndex]->invalidate();
+    const Particle* ps = static_cast<const Particle*>(
+        compute.readbackBuffers[currentFrameIndex]->getMappedData());
     glm::vec3 p1(ps[0].pos);
     glm::vec3 p2(ps[1].pos);
     dist = glm::distance(p1, p2);
@@ -1410,26 +1367,6 @@ void VgeExample::buildCommandBuffers() {
       vk::Rect2D(vk::Offset2D(0, 0), swapChainData->swapChainExtent),
       clearValues);
 
-  // acquire barrier compute -> graphics
-  if (graphics.queueFamilyIndex != compute.queueFamilyIndex) {
-    std::vector<vk::BufferMemoryBarrier> bufferBarriers;
-    bufferBarriers.emplace_back(
-        vk::AccessFlags{}, vk::AccessFlagBits::eVertexAttributeRead,
-        compute.queueFamilyIndex, graphics.queueFamilyIndex,
-        compute.storageBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        compute.storageBuffers[currentFrameIndex]->getBufferSize());
-    bufferBarriers.emplace_back(
-        vk::AccessFlags{}, vk::AccessFlagBits::eVertexAttributeRead,
-        compute.queueFamilyIndex, graphics.queueFamilyIndex,
-        tailBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        tailBuffers[currentFrameIndex]->getBufferSize());
-
-    drawCmdBuffers[currentFrameIndex].pipelineBarrier(
-        vk::PipelineStageFlagBits::eTopOfPipe,
-        vk::PipelineStageFlagBits::eVertexInput, vk::DependencyFlags{}, nullptr,
-        bufferBarriers, nullptr);
-  }
-
   // NOTE: no secondary cmd buffers
   drawCmdBuffers[currentFrameIndex].beginRenderPass(
       renderPassBeginInfo, vk::SubpassContents::eInline);
@@ -1468,9 +1405,6 @@ void VgeExample::buildCommandBuffers() {
     drawCmdBuffers[currentFrameIndex].setLineWidth(opts.lineWidth);
     drawCmdBuffers[currentFrameIndex].bindPipeline(
         vk::PipelineBindPoint::eGraphics, *tailPipeline);
-    vk::DeviceSize offset(0);
-    drawCmdBuffers[currentFrameIndex].bindVertexBuffers(
-        0, tailBuffers[currentFrameIndex]->getBuffer(), offset);
     drawCmdBuffers[currentFrameIndex].bindIndexBuffer(
         tailIndexBuffer->getBuffer(), 0, vk::IndexType::eUint32);
     drawCmdBuffers[currentFrameIndex].drawIndexed(numParticles * (tailSize + 1),
@@ -1483,26 +1417,6 @@ void VgeExample::buildCommandBuffers() {
   // end renderpass
   drawCmdBuffers[currentFrameIndex].endRenderPass();
 
-  // release graphics -> compute
-  if (graphics.queueFamilyIndex != compute.queueFamilyIndex) {
-    std::vector<vk::BufferMemoryBarrier> bufferBarriers;
-    bufferBarriers.emplace_back(
-        vk::AccessFlagBits::eVertexAttributeRead, vk::AccessFlags{},
-        graphics.queueFamilyIndex, compute.queueFamilyIndex,
-        compute.storageBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        compute.storageBuffers[currentFrameIndex]->getBufferSize());
-    bufferBarriers.emplace_back(
-        vk::AccessFlagBits::eVertexAttributeRead, vk::AccessFlags{},
-        graphics.queueFamilyIndex, compute.queueFamilyIndex,
-        tailBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        tailBuffers[currentFrameIndex]->getBufferSize());
-
-    drawCmdBuffers[currentFrameIndex].pipelineBarrier(
-        vk::PipelineStageFlagBits::eVertexInput,
-        vk::PipelineStageFlagBits::eBottomOfPipe, vk::DependencyFlags{},
-        nullptr, bufferBarriers, nullptr);
-  }
-
   // end command buffer
   drawCmdBuffers[currentFrameIndex].end();
 }
@@ -1510,26 +1424,14 @@ void VgeExample::buildCommandBuffers() {
 void VgeExample::buildComputeCommandBuffers() {
   compute.cmdBuffers[currentFrameIndex].begin({});
 
-  // acquire barrier graphics -> compute
-  if (graphics.queueFamilyIndex != compute.queueFamilyIndex) {
-    std::vector<vk::BufferMemoryBarrier> bufferBarriers;
-    bufferBarriers.emplace_back(
-        vk::AccessFlags{}, vk::AccessFlagBits::eShaderWrite,
-        graphics.queueFamilyIndex, compute.queueFamilyIndex,
-        compute.storageBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        compute.storageBuffers[currentFrameIndex]->getBufferSize());
-    bufferBarriers.emplace_back(
-        vk::AccessFlags{}, vk::AccessFlagBits::eShaderWrite,
-        graphics.queueFamilyIndex, compute.queueFamilyIndex,
-        tailBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        tailBuffers[currentFrameIndex]->getBufferSize());
+  // The previous frame's results are this frame's input.
+  compute.cmdBuffers[currentFrameIndex].pipelineBarrier(
+      vk::PipelineStageFlagBits::eComputeShader,
+      vk::PipelineStageFlagBits::eComputeShader, {},
+      vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite,
+                        vk::AccessFlagBits::eShaderRead),
+      nullptr, nullptr);
 
-    // NOTE: top of pipeline -> same as all commands,
-    compute.cmdBuffers[currentFrameIndex].pipelineBarrier(
-        vk::PipelineStageFlagBits::eTopOfPipe,
-        vk::PipelineStageFlagBits::eComputeShader, vk::DependencyFlags{},
-        nullptr, bufferBarriers, nullptr);
-  }
   if (attractionType == 1) {
     // pre compute animation
     compute.cmdBuffers[currentFrameIndex].bindPipeline(
@@ -1546,9 +1448,8 @@ void VgeExample::buildComputeCommandBuffers() {
         *compute.skinDescriptorSets[currentFrameIndex][opts.bindingModel],
         nullptr);
     compute.cmdBuffers[currentFrameIndex].dispatch(
-        modelInstances[opts.bindingModel].model->getVertexCount() /
-                sharedDataSize +
-            1,
+        workGroupCount(
+            modelInstances[opts.bindingModel].model->getVertexCount()),
         1, 1);
     // memory barrier
     vk::BufferMemoryBarrier bufferBarrier(
@@ -1593,8 +1494,8 @@ void VgeExample::buildComputeCommandBuffers() {
         *compute.descriptorSets[currentFrameIndex], nullptr);
 
     // NOTE: number of local work group should cover all vertices
-    compute.cmdBuffers[currentFrameIndex].dispatch(
-        numParticles / sharedDataSize + 1, 1, 1);
+    compute.cmdBuffers[currentFrameIndex].dispatch(workGroupCount(numParticles),
+                                                   1, 1);
 
     // memory barrier
     vk::BufferMemoryBarrier bufferBarrier(
@@ -1615,28 +1516,28 @@ void VgeExample::buildComputeCommandBuffers() {
     compute.cmdBuffers[currentFrameIndex].bindPipeline(
         vk::PipelineBindPoint::eCompute, *compute.pipelineModelIntegrate);
   }
-  compute.cmdBuffers[currentFrameIndex].dispatch(
-      numParticles / sharedDataSize + 1, 1, 1);
+  compute.cmdBuffers[currentFrameIndex].dispatch(workGroupCount(numParticles),
+                                                 1, 1);
 
-  // release barrier
-  if (graphics.queueFamilyIndex != compute.queueFamilyIndex) {
-    std::vector<vk::BufferMemoryBarrier> bufferBarriers;
-    bufferBarriers.emplace_back(
-        vk::AccessFlagBits::eShaderWrite, vk::AccessFlags{},
-        compute.queueFamilyIndex, graphics.queueFamilyIndex,
-        compute.storageBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        compute.storageBuffers[currentFrameIndex]->getBufferSize());
-    bufferBarriers.emplace_back(
-        vk::AccessFlagBits::eShaderWrite, vk::AccessFlags{},
-        compute.queueFamilyIndex, graphics.queueFamilyIndex,
-        tailBuffers[currentFrameIndex]->getBuffer(), 0ull,
-        tailBuffers[currentFrameIndex]->getBufferSize());
+  // the particles shown in the plot
+  compute.cmdBuffers[currentFrameIndex].pipelineBarrier(
+      vk::PipelineStageFlagBits::eComputeShader,
+      vk::PipelineStageFlagBits::eTransfer, {},
+      vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite,
+                        vk::AccessFlagBits::eTransferRead),
+      nullptr, nullptr);
+  compute.cmdBuffers[currentFrameIndex].copyBuffer(
+      compute.storageBuffers[currentFrameIndex]->getBuffer(),
+      compute.readbackBuffers[currentFrameIndex]->getBuffer(),
+      vk::BufferCopy(
+          0, 0, compute.readbackBuffers[currentFrameIndex]->getBufferSize()));
+  compute.cmdBuffers[currentFrameIndex].pipelineBarrier(
+      vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost,
+      {},
+      vk::MemoryBarrier(vk::AccessFlagBits::eTransferWrite,
+                        vk::AccessFlagBits::eHostRead),
+      nullptr, nullptr);
 
-    compute.cmdBuffers[currentFrameIndex].pipelineBarrier(
-        vk::PipelineStageFlagBits::eComputeShader,
-        vk::PipelineStageFlagBits::eBottomOfPipe, vk::DependencyFlags{},
-        nullptr, bufferBarriers, nullptr);
-  }
   compute.cmdBuffers[currentFrameIndex].end();
 }
 
@@ -1669,6 +1570,7 @@ void VgeExample::updateGraphicsUbo() {
   graphics.globalUbo.tailInfo.x = static_cast<float>(tailSize);
   graphics.globalUbo.tailInfo.y = static_cast<float>(opts.tailIntensity);
   graphics.globalUbo.tailInfo.z = static_cast<float>(opts.tailFadeOut);
+  graphics.globalUbo.tailRing = glm::uvec2{tailHead, numTailSlots()};
   graphics.globalUbo.pointSize.x =
       std::min(opts.pointSize[0], opts.pointSize[1]);
   graphics.globalUbo.pointSize.y =
@@ -1682,8 +1584,8 @@ void VgeExample::updateComputeUbo() {
   compute.ubo.gravity = opts.gravity;
   compute.ubo.power = opts.power;
   compute.ubo.soften = opts.soften;
-  compute.ubo.tailTimer = tailTimer;
-  compute.ubo.tailSize = tailSize;
+  compute.ubo.tailWriteSlot = sampleTail ? static_cast<int>(tailHead) : -1;
+  compute.ubo.numTailSlots = numTailSlots();
 
   {
     glm::vec2 normalizedMousePos{
@@ -1821,18 +1723,22 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
       ->capture_default_str();
   app.add_option("--tailSize, --ts", tailSize, "tail size")
       ->capture_default_str();
+  app.add_option("--attraction", attractionType,
+                 "0: between the particles, 1: towards a model")
+      ->check(CLI::Range(0, 1))
+      ->capture_default_str();
   app.add_option("--tailSampleTime, --tst", tailSampleTime, "tail sample time")
       ->capture_default_str();
 }
 
 void VgeExample::updateTailData() {
-  if (!paused) {
-    tailTimer += frameTimer;
-  }
-  // NOTE: timer 0.0 -> update tail's head position.
-  // if tailTimer == 0.0 when paused, tail disappears by this impl.
+  sampleTail = false;
+  if (paused || tailSize == 0) return;
+  tailTimer += frameTimer;
   if (tailTimer > opts.tailSampleTime || tailTimer < 0.f) {
     tailTimer = 0.f;
+    sampleTail = true;
+    tailHead = (tailHead + 1) % numTailSlots();
   }
 }
 
@@ -1965,6 +1871,7 @@ void VgeExample::setOptions(const std::optional<Options>& opts) {
     this->opts.tailSampleTime = tailSampleTime;
     this->opts.tailSize = static_cast<int32_t>(tailSize);
     this->opts.integrator = static_cast<int32_t>(integrator);
+    this->opts.attractionType = static_cast<int32_t>(attractionType);
   }
 }
 

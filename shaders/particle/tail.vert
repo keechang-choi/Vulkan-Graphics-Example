@@ -1,7 +1,5 @@
 #version 450
 
-layout (location = 0) in vec4 inPos;
-
 layout (location = 0) out vec3 outColor;
 
 layout (set = 0, binding = 0) uniform GlobalUbo 
@@ -12,7 +10,13 @@ layout (set = 0, binding = 0) uniform GlobalUbo
     vec4 tailInfo;
     vec2 screenDim;
     vec2 pointSize;
+    uvec2 tailRing; // slot of the newest position, slots per particle
 } globalUbo;
+
+layout (std430, set = 0, binding = 1) readonly buffer Tails
+{
+    vec4 tails[ ];
+};
 
 out gl_PerVertex
 {
@@ -38,12 +42,19 @@ vec3 unpackColor(in float f) {
 
 void main () 
 {
+	// 0: newest position
+	uint tailLength = uint(globalUbo.tailInfo.x);
+	uint particle = gl_VertexIndex / tailLength;
+	uint age = gl_VertexIndex % tailLength;
+	uint slots = globalUbo.tailRing.y;
+	vec4 inPos = tails[particle * slots + (globalUbo.tailRing.x + slots - age) % slots];
+
 	gl_PointSize = 3.0;
 	vec4 eyePos = globalUbo.view * vec4(inPos.x, inPos.y, inPos.z, 1.0); 
 	gl_Position = globalUbo.projection * eyePos;
     float tailSize = globalUbo.tailInfo.x;
     float tailIntensity = globalUbo.tailInfo.y;
     float tailFadeOut = globalUbo.tailInfo.z;
-    float alpha = (tailSize - mod(gl_VertexIndex, tailSize))/tailSize;
+    float alpha = (tailSize - float(age))/tailSize;
 	outColor = tailIntensity * unpackColor(inPos.w) * pow(alpha, tailFadeOut);
 }
