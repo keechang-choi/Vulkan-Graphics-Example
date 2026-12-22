@@ -11,6 +11,7 @@ foreach(EXAMPLE IN LISTS CHILDREN)
   file(GLOB EXAMPLE_SRC CONFIGURE_DEPENDS "${EXAMPLE}/*.cpp" "${EXAMPLE}/*.hpp")
   add_executable(${EXAMPLE} ${EXAMPLE_SRC})
   target_link_libraries(${EXAMPLE} PRIVATE base)
+  target_precompile_headers(${EXAMPLE} REUSE_FROM base)
   add_dependencies(${EXAMPLE} Shaders)
   set_target_properties(${EXAMPLE} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin/$<CONFIG>"
