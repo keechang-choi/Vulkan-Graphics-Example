@@ -91,13 +91,23 @@ struct SwapChainData {
                 const vk::raii::SwapchainKHR* pOldSwapchain,
                 uint32_t graphicsQueueFamilyIndex,
                 uint32_t presentQueueFamilyIndex);
+  // Offscreen images instead of a swapchain, for running without a window.
+  SwapChainData(const vk::raii::PhysicalDevice& physicalDevice,
+                const vk::raii::Device& device, const vk::Extent2D& extent,
+                vk::ImageUsageFlags usage, uint32_t imageCount);
   SwapChainData(std::nullptr_t) {}
 
   vk::Extent2D swapChainExtent;
   vk::Format colorFormat;
   vk::raii::SwapchainKHR swapChain = nullptr;
+  // Backing storage of images, only used without a swapchain.
+  std::vector<vk::raii::DeviceMemory> offscreenMemories;
+  std::vector<vk::raii::Image> offscreenImages;
   std::vector<vk::Image> images;
   std::vector<vk::raii::ImageView> imageViews;
+
+private:
+  void createImageViews(const vk::raii::Device& device);
 };
 
 template <class T>
@@ -189,6 +199,18 @@ void setImageLayout(const vk::raii::CommandBuffer& commandBuffer,
                     vk::Image image, vk::Format format, uint32_t baseMipLevel,
                     uint32_t levelCount, vk::ImageLayout oldImageLayout,
                     vk::ImageLayout newImageLayout);
+
+// Number of validation errors reported so far.
+uint32_t getValidationErrorCount();
+
+// Write a presentable 8-bit BGRA/RGBA image (layout ePresentSrcKHR) to an
+// opaque PNG file. The rendering to the image has to be submitted already.
+void savePresentImage(const vk::raii::PhysicalDevice& physicalDevice,
+                      const vk::raii::Device& device,
+                      const vk::raii::CommandPool& commandPool,
+                      const vk::raii::Queue& queue, vk::Image image,
+                      vk::Format format, const vk::Extent2D& extent,
+                      const std::string& path);
 
 // get aligned size of uniform/storage buffer
 size_t padBufferSize(const vk::raii::PhysicalDevice physicalDevice,

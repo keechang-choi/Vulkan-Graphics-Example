@@ -44,7 +44,8 @@ UIOverlay::UIOverlay(const vk::raii::Device& device, GLFWwindow* window,
   // imGui init
   ImGui::CreateContext();
   // TODO: check install_callbakcs?
-  ImGui_ImplGlfw_InitForVulkan(window, true);
+  usesGlfw = window != nullptr;
+  if (usesGlfw) ImGui_ImplGlfw_InitForVulkan(window, true);
 
   ImGui_ImplVulkan_InitInfo initInfo{};
   initInfo.Instance = static_cast<VkInstance>(*instance);
@@ -76,8 +77,19 @@ UIOverlay::UIOverlay(const vk::raii::Device& device, GLFWwindow* window,
 }
 UIOverlay::~UIOverlay() {
   ImGui_ImplVulkan_Shutdown();
-  ImGui_ImplGlfw_Shutdown();
+  if (usesGlfw) ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
+}
+
+void UIOverlay::newFrame(uint32_t width, uint32_t height, float deltaTime) {
+  ImGui_ImplVulkan_NewFrame();
+  if (usesGlfw) {
+    ImGui_ImplGlfw_NewFrame();
+  } else {
+    resize(width, height);
+    ImGui::GetIO().DeltaTime = deltaTime;
+  }
+  ImGui::NewFrame();
 }
 
 bool UIOverlay::update() { return false; }

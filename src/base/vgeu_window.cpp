@@ -1,9 +1,9 @@
 #include "vgeu_window.hpp"
 
 namespace vgeu {
-VgeuWindow::VgeuWindow(int w, int h, std::string name)
+VgeuWindow::VgeuWindow(int w, int h, std::string name, bool headless)
     : width{w}, height{h}, windowName{name} {
-  initWindow();
+  initWindow(headless);
 }
 
 VgeuWindow::~VgeuWindow() {
@@ -11,8 +11,9 @@ VgeuWindow::~VgeuWindow() {
   glfwTerminate();
 }
 
-void VgeuWindow::initWindow() {
-  glfwInit();
+void VgeuWindow::initWindow(bool headless) {
+  if (headless) glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_NULL);
+  if (!glfwInit()) throw std::runtime_error("failed to initialize GLFW");
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
 

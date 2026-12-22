@@ -59,6 +59,15 @@ public:
 
   uint32_t width = 1280;
   uint32_t height = 1080;
+  // Run without a window or display and render into offscreen images.
+  bool headless = false;
+  // Exit after this many frames.
+  std::optional<uint32_t> maxFrames;
+  // Write the last frame to this PNG file.
+  std::string screenshotPath;
+  // Constant time step in seconds instead of the measured frame time.
+  std::optional<float> fixedDt;
+  std::optional<bool> showUi;
   std::optional<int> winX;
   std::optional<int> winY;
   std::string title = "Vulkan Example KC";
@@ -139,11 +148,13 @@ protected:
   uint32_t currentImageIndex;
 
 private:
+  std::unique_ptr<vgeu::SwapChainData> createSwapChain();
   void windowResize();
   void updateUIOverlay();
   // TODO: check it necessary
   uint32_t destWidth;
   uint32_t destHeight;
+  uint32_t submittedFrames = 0;
 };
 }  // namespace vge
 
@@ -176,5 +187,7 @@ private:
       std::cerr << e.what() << std::endl;       \
       return EXIT_FAILURE;                      \
     }                                           \
-    return 0;                                   \
+    /* 2: ran, but with validation errors */    \
+    return vgeu::getValidationErrorCount() ? 2 \
+                                           : 0; \
   }

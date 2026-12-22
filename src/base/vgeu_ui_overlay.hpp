@@ -76,6 +76,8 @@ class UIOverlay {
   void text(const char* formatstr, ...);
 
   bool isUpdated() { return updated; }
+  // Size and time are only used without a window (window == nullptr).
+  void newFrame(uint32_t width, uint32_t height, float deltaTime);
   bool isVisible() { return visible; }
   float getScale() { return scale; }
   void setUpdated(bool updated_) { updated = updated_; }
@@ -93,6 +95,7 @@ class UIOverlay {
   } pushConstBlock;
 
   bool visible = true;
+  bool usesGlfw = true;
   bool updated = false;
   float scale = 1.0f;
 };

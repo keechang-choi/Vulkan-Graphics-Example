@@ -2,19 +2,29 @@
 
 // libs
 #include <GLFW/glfw3.h>
+#include <stb_image_write.h>
 
 // std
 #include <algorithm>
+#include <atomic>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 
 namespace vgeu {
+static std::atomic<uint32_t> validationErrorCount{0};
+uint32_t getValidationErrorCount() { return validationErrorCount; }
+
 // local callback functions
 static VKAPI_ATTR VkBool32 VKAPI_CALL
 debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
               VkDebugUtilsMessageTypeFlagsEXT messageType,
               const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
               void* pUserData) {
+  if ((messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) &&
+      (messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT)) {
+    validationErrorCount++;
+  }
   std::cerr << "validation layer: " << pCallbackData->pMessage << std::endl;
 
   return VK_FALSE;
@@ -81,6 +91,11 @@ std::vector<const char*> getRequiredExtensions(bool enableValidationLayers) {
   glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
   std::vector<const char*> extensions(glfwExtensions,
                                       glfwExtensions + glfwExtensionCount);
+  if (extensions.empty()) {
+    // Without a window. VK_KHR_swapchain still depends on it, and the examples
+    // use the present layout of that extension.
+    extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+  }
 
   if (enableValidationLayers) {
     extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -347,7 +362,37 @@ SwapChainData::SwapChainData(const vk::raii::PhysicalDevice& physicalDevice,
 
   // NOTE: In implementation, reduce image count if the request not succeed.
   images = swapChain.getImages();
+  createImageViews(device);
+}
 
+SwapChainData::SwapChainData(const vk::raii::PhysicalDevice& physicalDevice,
+                             const vk::raii::Device& device,
+                             const vk::Extent2D& extent,
+                             vk::ImageUsageFlags usage, uint32_t imageCount)
+    : swapChainExtent(extent), colorFormat(vk::Format::eB8G8R8A8Unorm) {
+  vk::ImageCreateInfo imageCI({}, vk::ImageType::e2D, colorFormat,
+                              vk::Extent3D(extent, 1), 1, 1,
+                              vk::SampleCountFlagBits::e1,
+                              vk::ImageTiling::eOptimal, usage);
+  for (uint32_t i = 0; i < imageCount; i++) {
+    vk::raii::Image image(device, imageCI);
+    vk::MemoryRequirements requirements = image.getMemoryRequirements();
+    vk::raii::DeviceMemory memory(
+        device,
+        vk::MemoryAllocateInfo(
+            requirements.size,
+            findMemoryType(physicalDevice.getMemoryProperties(),
+                           requirements.memoryTypeBits,
+                           vk::MemoryPropertyFlagBits::eDeviceLocal)));
+    image.bindMemory(*memory, 0);
+    images.push_back(*image);
+    offscreenMemories.push_back(std::move(memory));
+    offscreenImages.push_back(std::move(image));
+  }
+  createImageViews(device);
+}
+
+void SwapChainData::createImageViews(const vk::raii::Device& device) {
   imageViews.reserve(images.size());
   vk::ImageViewCreateInfo imageViewCreateInfo(
       {}, {}, vk::ImageViewType::e2D, colorFormat, {},
@@ -702,6 +747,77 @@ void setImageLayout(const vk::raii::CommandBuffer& commandBuffer,
                                                   levelCount, 0, 1);
   setImageLayout(commandBuffer, image, format, imageSubresourceRange,
                  oldImageLayout, newImageLayout);
+}
+
+void savePresentImage(const vk::raii::PhysicalDevice& physicalDevice,
+                      const vk::raii::Device& device,
+                      const vk::raii::CommandPool& commandPool,
+                      const vk::raii::Queue& queue, vk::Image image,
+                      vk::Format format, const vk::Extent2D& extent,
+                      const std::string& path) {
+  const bool isBgra = format == vk::Format::eB8G8R8A8Unorm;
+  if (!isBgra && format != vk::Format::eR8G8B8A8Unorm) {
+    throw std::runtime_error("screenshot: unsupported image format " +
+                             vk::to_string(format));
+  }
+
+  const vk::DeviceSize size = vk::DeviceSize{4} * extent.width * extent.height;
+  vk::raii::Buffer buffer(
+      device, vk::BufferCreateInfo({}, size,
+                                   vk::BufferUsageFlagBits::eTransferDst));
+  vk::MemoryRequirements requirements = buffer.getMemoryRequirements();
+  vk::raii::DeviceMemory memory(
+      device, vk::MemoryAllocateInfo(
+                  requirements.size,
+                  findMemoryType(physicalDevice.getMemoryProperties(),
+                                 requirements.memoryTypeBits,
+                                 vk::MemoryPropertyFlagBits::eHostVisible |
+                                     vk::MemoryPropertyFlagBits::eHostCoherent)));
+  buffer.bindMemory(*memory, 0);
+
+  const vk::ImageSubresourceRange range(vk::ImageAspectFlagBits::eColor, 0, 1,
+                                        0, 1);
+  oneTimeSubmit(
+      device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
+        vk::ImageMemoryBarrier toTransfer(
+            vk::AccessFlagBits::eMemoryWrite, vk::AccessFlagBits::eTransferRead,
+            vk::ImageLayout::ePresentSrcKHR,
+            vk::ImageLayout::eTransferSrcOptimal, VK_QUEUE_FAMILY_IGNORED,
+            VK_QUEUE_FAMILY_IGNORED, image, range);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                            vk::PipelineStageFlagBits::eTransfer, {}, nullptr,
+                            nullptr, toTransfer);
+        cmd.copyImageToBuffer(
+            image, vk::ImageLayout::eTransferSrcOptimal, *buffer,
+            vk::BufferImageCopy(0, 0, 0,
+                                {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, {},
+                                vk::Extent3D(extent, 1)));
+        vk::ImageMemoryBarrier toPresent(
+            vk::AccessFlagBits::eTransferRead, vk::AccessFlagBits::eMemoryRead,
+            vk::ImageLayout::eTransferSrcOptimal,
+            vk::ImageLayout::ePresentSrcKHR, VK_QUEUE_FAMILY_IGNORED,
+            VK_QUEUE_FAMILY_IGNORED, image, range);
+        vk::MemoryBarrier toHost(vk::AccessFlagBits::eTransferWrite,
+                                 vk::AccessFlagBits::eHostRead);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                            vk::PipelineStageFlagBits::eAllCommands |
+                                vk::PipelineStageFlagBits::eHost,
+                            {}, toHost, nullptr, toPresent);
+      });
+
+  auto* pixels = static_cast<uint8_t*>(memory.mapMemory(0, size));
+  for (vk::DeviceSize i = 0; i < size; i += 4) {
+    if (isBgra) std::swap(pixels[i], pixels[i + 2]);
+    pixels[i + 3] = 255;
+  }
+  const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+  if (!parent.empty()) std::filesystem::create_directories(parent);
+  const int written = stbi_write_png(
+      path.c_str(), static_cast<int>(extent.width),
+      static_cast<int>(extent.height), 4, pixels,
+      static_cast<int>(extent.width * 4));
+  memory.unmapMemory();
+  if (!written) throw std::runtime_error("failed to write " + path);
 }
 
 size_t padBufferSize(const vk::raii::PhysicalDevice physicalDevice,

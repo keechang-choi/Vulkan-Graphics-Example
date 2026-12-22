@@ -1,5 +1,6 @@
 #include "vge_base.hpp"
 
+#include "vgeu_platform.hpp"
 #include "vgeu_utils.hpp"
 
 // libs
@@ -30,7 +31,15 @@ VgeBase::~VgeBase() {
 
 void VgeBase::initVulkan() {
   // NOTE: shoud be created before instance for getting required extensions;
-  vgeuWindow = std::make_unique<vgeu::VgeuWindow>(width, height, title);
+  if (headless || !screenshotPath.empty()) {
+    if (!maxFrames) maxFrames = 60;
+  }
+  if (headless) {
+    vgeu::disableErrorDialogs();
+    if (!fixedDt) fixedDt = 1.f / 60.f;
+  }
+  vgeuWindow =
+      std::make_unique<vgeu::VgeuWindow>(width, height, title, headless);
   if (winX.has_value() && winY.has_value()) {
     vgeuWindow->setPosition(*winX, *winY);
   }
@@ -76,10 +85,12 @@ void VgeBase::initVulkan() {
   depthFormat = vgeu::pickDepthFormat(physicalDevice, requiresStencil);
 
   // surface
-  VkSurfaceKHR surface_;
-  vgeuWindow->createWindowSurface(static_cast<VkInstance>(*instance),
-                                  &surface_);
-  surface = vk::raii::SurfaceKHR(instance, surface_);
+  if (!headless) {
+    VkSurfaceKHR surface_;
+    vgeuWindow->createWindowSurface(static_cast<VkInstance>(*instance),
+                                    &surface_);
+    surface = vk::raii::SurfaceKHR(instance, surface_);
+  }
 
   globalAllocator = std::make_unique<vgeu::VgeuAllocator>(
       static_cast<VkDevice>(*device),
@@ -93,11 +104,7 @@ void VgeBase::getEnabledFeatures() {};
 void VgeBase::prepare() {
   std::cout << "Call: prepare" << std::endl;
   // NOTE: first graphicsQueue supports present?
-  swapChainData = std::make_unique<vgeu::SwapChainData>(
-      physicalDevice, device, surface, vk::Extent2D(width, height),
-      vk::ImageUsageFlagBits::eColorAttachment |
-          vk::ImageUsageFlagBits::eTransferSrc,
-      nullptr, queueFamilyIndices.graphics, queueFamilyIndices.graphics);
+  swapChainData = createSwapChain();
   std::cout << "SwapChain image count: " << swapChainData->images.size()
             << std::endl;
 
@@ -151,9 +158,11 @@ void VgeBase::prepare() {
   // UI overlay
   if (settings.overlay) {
     uiOverlay = std::make_unique<vgeu::UIOverlay>(
-        device, vgeuWindow->getGLFWwindow(), instance, queue, physicalDevice,
+        device, headless ? nullptr : vgeuWindow->getGLFWwindow(), instance,
+        queue, physicalDevice,
         renderPass, pipelineCache, commandPool,
         std::max(2u, MAX_CONCURRENT_FRAMES));
+    uiOverlay->setVisible(showUi.value_or(!headless));
   }
 }
 
@@ -185,7 +194,7 @@ void VgeBase::renderLoop() {
     auto tEnd = std::chrono::high_resolution_clock::now();
     auto tDiff =
         std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-    frameTimer = tDiff / 1000.0f;
+    frameTimer = fixedDt.value_or(tDiff / 1000.0f);
     if (resized) {
       frameTimer = 0.f;
       resized = false;
@@ -215,8 +224,24 @@ void VgeBase::renderLoop() {
       lastTimestamp = tEnd;
     }
     tPrevEnd = tEnd;
+    if (maxFrames && submittedFrames >= *maxFrames) break;
   }
   device.waitIdle();
+}
+
+std::unique_ptr<vgeu::SwapChainData> VgeBase::createSwapChain() {
+  const vk::Extent2D extent(width, height);
+  const vk::ImageUsageFlags usage = vk::ImageUsageFlagBits::eColorAttachment |
+                                    vk::ImageUsageFlagBits::eTransferSrc;
+  if (headless) {
+    return std::make_unique<vgeu::SwapChainData>(physicalDevice, device, extent,
+                                                 usage,
+                                                 MAX_CONCURRENT_FRAMES + 1);
+  }
+  return std::make_unique<vgeu::SwapChainData>(
+      physicalDevice, device, surface, extent, usage,
+      swapChainData ? &swapChainData->swapChain : nullptr,
+      queueFamilyIndices.graphics, queueFamilyIndices.graphics);
 }
 
 void VgeBase::windowResize() {
@@ -238,12 +263,7 @@ void VgeBase::windowResize() {
   height = destHeight;
   // recreate swpchain
   // NOTE: unique_ptr move assignment
-  swapChainData = std::make_unique<vgeu::SwapChainData>(
-      physicalDevice, device, surface, vk::Extent2D(width, height),
-      vk::ImageUsageFlagBits::eColorAttachment |
-          vk::ImageUsageFlagBits::eTransferSrc,
-      &(swapChainData->swapChain), queueFamilyIndices.graphics,
-      queueFamilyIndices.graphics);
+  swapChainData = createSwapChain();
 
   // recreate framebuffers
   depthStencil = std::make_unique<vgeu::VgeuImage>(
@@ -278,6 +298,14 @@ void VgeBase::windowResize() {
 void VgeBase::windowResized() {}
 void VgeBase::viewChanged() {}
 void VgeBase::prepareFrame() {
+  if (headless) {
+    // Stands in for the acquire, which signals this semaphore.
+    currentImageIndex = submittedFrames % swapChainData->images.size();
+    queue.submit(vk::SubmitInfo(
+        nullptr, nullptr, nullptr,
+        *presentCompleteSemaphores[currentFrameIndex]));
+    return;
+  }
   // NOTE: eErrorOutOfDateKHR raise exceptions in vulkan-hpp
   // https://github.com/KhronosGroup/Vulkan-Hpp/issues/599
   vk::Result result;
@@ -307,6 +335,23 @@ void VgeBase::prepareFrame() {
 
 // submit presentation queue
 void VgeBase::submitFrame() {
+  submittedFrames++;
+  if (!screenshotPath.empty() && submittedFrames == maxFrames) {
+    vgeu::savePresentImage(physicalDevice, device, commandPool, queue,
+                           swapChainData->images[currentImageIndex],
+                           swapChainData->colorFormat,
+                           swapChainData->swapChainExtent, screenshotPath);
+    std::cout << "Screenshot: " << screenshotPath << std::endl;
+  }
+  if (headless) {
+    // Stands in for the present, which waits for this semaphore.
+    const vk::PipelineStageFlags waitStage =
+        vk::PipelineStageFlagBits::eAllCommands;
+    queue.submit(vk::SubmitInfo(*renderCompleteSemaphores[currentFrameIndex],
+                                waitStage));
+    currentFrameIndex = (currentFrameIndex + 1) % MAX_CONCURRENT_FRAMES;
+    return;
+  }
   vk::PresentInfoKHR presentInfoKHR(
       *renderCompleteSemaphores[currentFrameIndex], *swapChainData->swapChain,
       currentImageIndex);
@@ -338,9 +383,7 @@ void VgeBase::buildCommandBuffers() {}
 
 void VgeBase::updateUIOverlay() {
   if (!settings.overlay) return;
-  ImGui_ImplVulkan_NewFrame();
-  ImGui_ImplGlfw_NewFrame();
-  ImGui::NewFrame();
+  uiOverlay->newFrame(width, height, fixedDt.value_or(1.f / 60.f));
   // demo for test
   ImGui::ShowDemoWindow();
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
@@ -392,6 +435,14 @@ void VgeBase::setupCommandLineParser(CLI::App& app) {
   app.add_option("--height", height, "Window Height")->capture_default_str();
   app.add_option("--win-x", winX, "Window X position (visible top-left)");
   app.add_option("--win-y", winY, "Window Y position (visible top-left)");
+  app.add_flag("--headless", headless,
+               "Render offscreen without a window (fixed time step, UI hidden, "
+               "60 frames unless set otherwise)");
+  app.add_option("--frames", maxFrames, "Exit after this many frames");
+  app.add_option("--screenshot", screenshotPath,
+                 "Write the last frame to this PNG file");
+  app.add_option("--fixed-dt", fixedDt, "Constant time step in seconds");
+  app.add_flag("--ui,!--no-ui", showUi, "Show or hide the UI");
   app.add_option("-f, --frame", MAX_CONCURRENT_FRAMES, "Max frames in-flight")
       ->capture_default_str();
 }

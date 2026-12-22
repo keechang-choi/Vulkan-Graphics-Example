@@ -23,7 +23,8 @@ struct MouseData {
 
 class VgeuWindow {
 public:
-  VgeuWindow(int w, int h, std::string name);
+  // headless: no display is needed and no surface can be created.
+  VgeuWindow(int w, int h, std::string name, bool headless = false);
   ~VgeuWindow();
 
   VgeuWindow(const VgeuWindow&) = delete;
@@ -52,7 +53,7 @@ private:
   static void mousePositionCallback(GLFWwindow* window, double xpos,
                                     double ypos);
 
-  void initWindow();
+  void initWindow(bool headless);
   std::string windowName;
   GLFWwindow* window;
   int width, height;

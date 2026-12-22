@@ -19,7 +19,9 @@ namespace vge {
 VgeExample::VgeExample() : VgeBase() { title = "PBR Example"; }
 VgeExample::~VgeExample() {}
 
-void VgeExample::setupCommandLineParser(CLI::App& app) {}
+void VgeExample::setupCommandLineParser(CLI::App& app) {
+  VgeBase::setupCommandLineParser(app);
+}
 
 void VgeExample::setOptions(const std::optional<Options>& opts) {
   if (opts.has_value()) {
