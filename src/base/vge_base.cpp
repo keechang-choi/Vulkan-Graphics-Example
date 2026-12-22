@@ -319,28 +319,19 @@ void VgeBase::prepareFrame() {
   }
   // NOTE: eErrorOutOfDateKHR raise exceptions in vulkan-hpp
   // https://github.com/KhronosGroup/Vulkan-Hpp/issues/599
-  vk::Result result;
-  try {
-    std::tie(result, currentImageIndex) =
-        swapChainData->swapChain.acquireNextImage(
-            std::numeric_limits<uint64_t>::max(),
-            *presentCompleteSemaphores[currentFrameIndex]);
-  } catch (const vk::OutOfDateKHRError& e) {
-    result = vk::Result::eErrorOutOfDateKHR;
-    // NOTE: if fails, no image is acquired according to spec docs.
-  }
-
-  // std::cout << "swapchain acquired image index : " << currentImageIndex
-  //           << std::endl;
-  if ((result == vk::Result::eErrorOutOfDateKHR) ||
-      (result == vk::Result::eSuboptimalKHR)) {
-    if (result == vk::Result::eErrorOutOfDateKHR) {
+  while (true) {
+    try {
+      // eSuboptimalKHR also returns an image; submitFrame() resizes then.
+      currentImageIndex =
+          swapChainData->swapChain
+              .acquireNextImage(std::numeric_limits<uint64_t>::max(),
+                                *presentCompleteSemaphores[currentFrameIndex])
+              .second;
+      return;
+    } catch (const vk::OutOfDateKHRError&) {
+      // No image was acquired: the frame needs one from the new swapchain.
       windowResize();
     }
-    return;
-  } else {
-    assert((result == vk::Result::eSuccess) &&
-           "failed to acquire swap chain image!");
   }
 }
 
