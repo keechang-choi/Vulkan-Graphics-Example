@@ -12,7 +12,8 @@ export const SCENES = {
   triangle: [["GLSL shaders", ""], ["Slang shaders", "--shaders slang"]],
   cloth: [
     ["GLSL shaders", ""], ["Slang shaders", "--shaders slang"],
-    ["stiffer (4 substeps)", "--substeps 4"],
+    ["stiffer", "--substep-rate 480"],
+    ["slow motion", "--time-scale 0.25"],
   ],
   particle: preset([
     "default", "orbit", "rosette", "euler-drift", "burst",

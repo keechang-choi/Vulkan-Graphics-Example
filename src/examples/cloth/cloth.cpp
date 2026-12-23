@@ -1812,7 +1812,8 @@ void VgeExample::buildComputeCommandBuffers() {
       compute.cmdBuffers[currentFrameIndex],
       common.ownershipTransferBufferPtrs[currentFrameIndex]);
 
-  for (auto substep = 0; substep < opts.numSubsteps; substep++) {
+  // Without a substep, the first one only copies the state of the last frame.
+  for (uint32_t substep = 0; substep < std::max(numSubsteps, 1u); substep++) {
     //  integrate
     {
       // compute ubo
@@ -1863,6 +1864,7 @@ void VgeExample::buildComputeCommandBuffers() {
     vgeu::addComputeToComputeBarriers(
         compute.cmdBuffers[currentFrameIndex],
         compute.calculateBufferPtrs[currentFrameIndex]);
+    if (numSubsteps == 0) break;
     // solve distance constraints
     {
       // compute ubo
@@ -2105,7 +2107,18 @@ void VgeExample::updateComputeUbo() {
   } else {
     timeStep = frameTimer * opts.coefficientDeltaTime;
   }
-  compute.ubo.dt = paused ? 0.0f : timeStep;
+  if (paused) timeStep = 0.f;
+  const float substepRate = static_cast<float>(opts.substepRate);
+  // The small number is for frames that take exactly n substeps.
+  remainingSubsteps += timeStep * substepRate + 1e-4f;
+  numSubsteps = static_cast<uint32_t>(remainingSubsteps);
+  if (numSubsteps > kMaxSubsteps) {
+    numSubsteps = kMaxSubsteps;
+    remainingSubsteps = 0.f;
+  } else {
+    remainingSubsteps -= static_cast<float>(numSubsteps);
+  }
+  compute.ubo.dt = static_cast<float>(numSubsteps) / substepRate;
 
   {
     glm::vec2 normalizedMousePos{
@@ -2147,7 +2160,7 @@ void VgeExample::updateComputeUbo() {
   compute.ubo.stiffness = opts.stiffness;
   compute.ubo.alpha = opts.alpha;
   compute.ubo.jacobiScale = opts.jacobiScale;
-  compute.ubo.numSubsteps = static_cast<uint32_t>(opts.numSubsteps);
+  compute.ubo.numSubsteps = std::max(numSubsteps, 1u);
   compute.ubo.gravity = glm::vec4(0.f, opts.gravity, 0.f, 0.f);
   if (atomicFloatFeatures.shaderBufferFloat32AtomicAdd) {
     compute.ubo.atomicAdd = 1u;
@@ -2389,9 +2402,13 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   VgeBase::setupCommandLineParser(app);
   app.add_option("--numParticles, --np", numParticles, "number of particles")
       ->capture_default_str();
-  app.add_option("--substeps", opts.numSubsteps,
-                 "Simulation steps per frame, more make the cloth stiffer")
-      ->check(CLI::Range(1, 20))
+  app.add_option("--time-scale", opts.coefficientDeltaTime,
+                 "Speed of the simulation, 1 is real time")
+      ->check(CLI::Range(0.f, 4.f))
+      ->capture_default_str();
+  app.add_option("--substep-rate", opts.substepRate,
+                 "Simulation steps per second, more make the cloth stiffer")
+      ->check(CLI::Range(30, 1000))
       ->capture_default_str();
 }
 
@@ -2454,8 +2471,8 @@ void VgeExample::onUpdateUIOverlay() {
       uiOverlay->inputFloat("fixedTimeStepReciprocal",
                             &opts.fixedTimeStepReciprocal, 1.0f, "%4.1f");
 
-      uiOverlay->inputInt("numSubsteps", &opts.numSubsteps, 1);
-      opts.numSubsteps = std::max(opts.numSubsteps, 1);
+      uiOverlay->inputInt("substepRate", &opts.substepRate, 60);
+      opts.substepRate = std::clamp(opts.substepRate, 30, 1000);
 
       if (ImGui::RadioButton("showNormals", opts.showNormals)) {
         opts.showNormals = !opts.showNormals;

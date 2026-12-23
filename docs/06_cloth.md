@@ -83,14 +83,15 @@ struct DistConstraint {
 
 | 옵션 | 설명 |
 |------|------|
-| `numSubsteps` | 한 프레임을 나눠 푸는 횟수 (`--substeps`, 기본 2). 늘리면 천이 덜 늘어남 |
+| `substepRate` | 1초를 나눠 푸는 횟수 (`--substep-rate`, 기본 240, 프레임당 최대 8번). 늘리면 천이 덜 늘어남 |
+| `coefficientDeltaTime` | 시간 배율 (`--time-scale`), 1이 실시간 |
 | `gravity` | 중력 |
 | `stiffness` | 제약 강성 |
 | `alpha` | XPBD compliance |
 | `jacobiScale` | Jacobi 감쇠 계수 |
 | `thickness` | 천 두께 (충돌 반경) |
 | `friction` | 마찰 계수 |
-| `collisionRadius` | 충돌 감지 반경 |
+| `collisionRadius` | 여우의 삼각형에서 천이 떨어져 있는 거리. 천의 점 간격(0.1)의 두 배쯤은 되어야 사이로 새지 않음 |
 | `showNormals` | 법선 시각화 토글 |
 
 ## 주요 특징

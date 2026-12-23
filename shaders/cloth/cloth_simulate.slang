@@ -179,6 +179,37 @@ float3 applyFriction(float3 pos, float3 prevPos){
   return lerp(pos, prevPos, computeUbo.friction);
 }
 
+// The point of the triangle that is closest to p. False if that is farther than
+// maxDistance, which the distance to the plane mostly tells already.
+bool closestPoint(float3 p, float3 a, float3 b, float3 c, float maxDistance, out float3 closest){
+  closest = a;
+  float3 ab = b - a;
+  float3 ac = c - a;
+  float3 ap = p - a;
+  float3 n = cross(ab, ac);
+  float area2 = dot(n, n);
+  float height = dot(ap, n);
+  if(height * height > maxDistance * maxDistance * area2){
+    return false;
+  }
+  // barycentric coordinates of p in the plane, times area2
+  float v = dot(cross(ap, ac), n);
+  float w = dot(cross(ab, ap), n);
+  if(area2 > 0.0 && v >= 0.0 && w >= 0.0 && v + w <= area2){
+    closest = a + (ab * v + ac * w) / area2;
+  }else{
+    // beside the triangle, so it is on one of the edges
+    float3 bc = c - b;
+    float3 onAb = a + ab * clamp(dot(ap, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+    float3 onAc = a + ac * clamp(dot(ap, ac) / max(dot(ac, ac), 1e-12), 0.0, 1.0);
+    float3 onBc = b + bc * clamp(dot(p - b, bc) / max(dot(bc, bc), 1e-12), 0.0, 1.0);
+    closest = onAb;
+    if(distance(p, onAc) < distance(p, closest)) closest = onAc;
+    if(distance(p, onBc) < distance(p, closest)) closest = onBc;
+  }
+  return distance(p, closest) < maxDistance;
+}
+
 // Runs after the distance constraints: what is solved last holds exactly, and
 // cloth going through something is more visible than cloth that is a bit too long.
 void solveCollision(uint xIdx){
@@ -188,13 +219,17 @@ void solveCollision(uint xIdx){
   float3 pos = calculateParticles[xIdx].pos.xyz;
   const float3 prevPos = calculateParticles[xIdx].prevPos.xyz;
 
-  // a sphere at each vertex of the model
+  // Stay this far from every triangle of the model. Spheres at its vertices left
+  // gaps in the long triangles, the ears came through. The distance should be
+  // about twice the spacing of the cloth, or something pointed fits in between.
   const float minDistance = computeUbo.radius + computeUbo.thickness;
+  // Asking for the length in each iteration takes twice as long.
   const uint numVertices = countOf(verticesOut);
-  for(uint i=0;i<numVertices;i++){
-    const float3 center = verticesOut[i].pos.xyz;
-    if(distance(center, pos) < minDistance){
-      pos = center + normalize(applyFriction(pos, prevPos) - center) * minDistance;
+  // the model has no shared vertices, three in a row are a triangle
+  for(uint i=0;i+2<numVertices;i+=3){
+    float3 closest;
+    if(closestPoint(pos, verticesOut[i].pos.xyz, verticesOut[i+1].pos.xyz, verticesOut[i+2].pos.xyz, minDistance, closest)){
+      pos = closest + normalize(applyFriction(pos, prevPos) - closest) * minDistance;
     }
   }
 

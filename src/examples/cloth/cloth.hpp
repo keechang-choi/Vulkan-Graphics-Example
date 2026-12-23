@@ -163,20 +163,22 @@ struct SpecializationData {
 };
 
 struct Options {
-  float coefficientDeltaTime = 0.5f;
+  float coefficientDeltaTime = 1.f;
   float moveSpeed = 10.f;
   float lineWidth = 2.0f;
   float pointSize[2] = {1.f, 128.f};
   int32_t desiredSharedDataSize = 64u;
-  float animationSpeed = 0.5f;
+  float animationSpeed = 1.f;
   bool renderWireMesh{false};
 
   // save camera view. not configurable by panel
   glm::mat4 cameraView{1.f};
 
-  int32_t numSubsteps = 2;
+  // Per second, not per frame: the cloth stretches less with shorter steps, so
+  // it would depend on the frame rate.
+  int32_t substepRate = 240;
   float gravity = 10.f;
-  float collisionRadius = 0.3f;
+  float collisionRadius = 0.2f;
   float stiffness = 1.f;
   float alpha = 1.f;
   float jacobiScale = 0.2f;
@@ -518,6 +520,11 @@ public:
   uint32_t integrator = 1u;
 
   Options opts{};
+
+  // Below 30 fps the cloth gets slower instead of the frames ever longer.
+  static constexpr uint32_t kMaxSubsteps = 8;
+  uint32_t numSubsteps = 0;  // of this frame, can be 0
+  float remainingSubsteps = 0.f;
 
   uint32_t desiredSharedDataSize = 64u;
   uint32_t sharedDataSize;
