@@ -8,6 +8,7 @@
   .\dev run cloth --width 800          # build and run, the rest goes to the example
   .\dev run cloth -Config Release
   .\dev shot pbr --frames 120          # render without a window to screenshots/pbr.png
+  .\dev shot particle --preset ship --frames 900  # screenshots/particle_ship.png
   .\dev list                           # examples and presets
   .\dev clean -Toolchain msvc             # delete build/msvc
 
@@ -59,7 +60,10 @@ try {
             if (-not $Example) { throw "Usage: .\dev shot <example>. Available: $($examples -join ', ')" }
             Invoke-Build
             New-Item -ItemType Directory -Force screenshots | Out-Null
-            $png = "screenshots/$Example.png"
+            # A preset gets its own file: screenshots/particle_ship.png
+            $at = [array]::IndexOf($ExampleArgs, '--preset')
+            $suffix = $at -ge 0 ? "_$($ExampleArgs[$at + 1])" : ''
+            $png = "screenshots/$Example$suffix.png"
             & "build/$Toolchain/bin/$Config/$Example.exe" --headless --screenshot $png @ExampleArgs
             if ($LASTEXITCODE -eq 2) { Write-Warning 'Validation errors, see above' }
             elseif ($LASTEXITCODE -eq 0) { "Saved $png" }

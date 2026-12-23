@@ -70,7 +70,7 @@ VgeExample::~VgeExample() {}
 void VgeExample::initVulkan() {
   cameraController.moveSpeed = opts.moveSpeed;
   // camera setup
-  camera.setViewTarget(glm::vec3{0.f, -20.f, -20.f}, glm::vec3{0.f, 0.f, 0.f});
+  camera.setViewTarget(opts.cameraPosition, opts.cameraTarget);
   camera.setPerspectiveProjection(
       glm::radians(60.f),
       static_cast<float>(width) / (static_cast<float>(height)), 0.1f, 256.f);
@@ -1696,12 +1696,25 @@ const std::vector<size_t>& VgeExample::findInstances(const std::string& name) {
 
 void VgeExample::setupCommandLineParser(CLI::App& app) {
   VgeBase::setupCommandLineParser(app);
+  // Runs while parsing, before the other options are stored, so that these
+  // override single values of the preset wherever they are on the line.
+  app.add_option_function<std::string>(
+         "--preset",
+         [this](const std::string& name) {
+           for (int i = 0; i < static_cast<int>(std::size(kPresetNames)); i++)
+             if (name == kPresetNames[i]) applyPreset(static_cast<Preset>(i));
+         },
+         "ready-made settings; other options override single values")
+      ->trigger_on_parse()
+      ->check(CLI::IsMember(std::vector<std::string>(std::begin(kPresetNames),
+                                                     std::end(kPresetNames))));
   app.add_option("--integrator, -i", integrator,
                  "Integrator Type 1 euler, "
                  "2 midpoint, "
                  "4 rk-4, "
                  "5 symplectic euler, "
-                 "6 verlet")
+                 "6 verlet, "
+                 "8 4th-order symplectic")
       ->capture_default_str();
   app.add_option("--numParticles, --np", numParticles, "number of particles")
       ->capture_default_str();
@@ -1767,6 +1780,11 @@ void VgeExample::onUpdateUIOverlay() {
                      max_energy, ImVec2(0, 200.0f));
   }
   if (uiOverlay->header("Settings")) {
+    if (ImGui::Combo("preset", &opts.preset, kPresetNames,
+                     static_cast<int>(std::size(kPresetNames)))) {
+      applyPreset(static_cast<Preset>(opts.preset));
+      restart = true;
+    }
     if (ImGui::TreeNodeEx("Immediate", ImGuiTreeNodeFlags_DefaultOpen)) {
       uiOverlay->inputFloat("coefficientDeltaTime", &opts.coefficientDeltaTime,
                             0.001f, "%.3f");
@@ -1844,20 +1862,144 @@ void VgeExample::onUpdateUIOverlay() {
     }
   }
 }
+void VgeExample::initFromOptions() {
+  numAttractors = static_cast<uint32_t>(opts.numAttractors);
+  numParticles = static_cast<uint32_t>(opts.numParticles);
+  rotationVelocity = opts.rotationVelocity;
+  gravity = opts.gravity;
+  power = opts.power;
+  soften = opts.soften;
+  tailSampleTime = opts.tailSampleTime;
+  tailSize = static_cast<uint32_t>(opts.tailSize);
+  integrator = static_cast<uint32_t>(opts.integrator);
+  cameraController.moveSpeed = opts.moveSpeed;
+  attractionType = static_cast<uint32_t>(opts.attractionType);
+  desiredSharedDataSize = static_cast<uint32_t>(opts.desiredSharedDataSize);
+}
+
+// The values are those of the pictures in the blog post about this example.
+void VgeExample::applyPreset(Preset preset) {
+  opts = Options{};
+  opts.preset = static_cast<int32_t>(preset);
+
+  // Two equal masses, 15 apart. This speed is that of a circular orbit when
+  // gravity is 1 and power is 1.5 (the inverse square law).
+  auto twoBodies = [this] {
+    opts.numParticles = 2;
+    opts.numAttractors = 2;
+    opts.gravity = 1.f;
+    opts.power = 1.5f;
+    opts.rotationVelocity = 54.772255f;
+    opts.tailSampleTime = 0.001f;
+    opts.integrator = 8;
+    // The orbit is in the horizontal plane: seen from above.
+    opts.cameraPosition = glm::vec3{0.f, -22.f, -2.f};
+  };
+  // Index in the order of loadAssets()
+  auto attractToModel = [this](int32_t model) {
+    opts.attractionType = 1;
+    opts.bindingModel = model;
+    opts.gravity = 500.f;
+    opts.power = 0.75f;
+    opts.soften = 2.f;
+    opts.tailSampleTime = 0.01f;
+    opts.tailSize = 0;
+  };
+  constexpr int32_t kFox0 = 0;
+  constexpr int32_t kApple = 4;
+  constexpr int32_t kShip = 8;
+
+  switch (preset) {
+    case Preset::Default:
+      break;
+    case Preset::Orbit:  // the check that the simulation is right: one circle
+      twoBodies();
+      opts.coefficientDeltaTime = 0.5f;
+      opts.tailSize = 200;
+      break;
+    case Preset::Rosette:  // not an inverse square law: the ellipse precesses
+      twoBodies();
+      // A close encounter needs short time steps.
+      opts.coefficientDeltaTime = 0.1f;
+      opts.power = 0.8f;
+      opts.soften = 1.f;
+      opts.tailSize = 10000;
+      break;
+    case Preset::EulerDrift:  // the circle of Orbit, gaining energy
+      twoBodies();
+      opts.coefficientDeltaTime = 0.1f;
+      opts.soften = 0.01f;
+      opts.tailSize = 10000;
+      opts.integrator = 1;
+      break;
+    case Preset::Burst:  // six clusters falling into each other
+      opts.numParticles = 30000;
+      opts.power = 1.5f;
+      opts.soften = 0.1f;
+      opts.tailSize = 100;
+      opts.tailIntensity = 0.5f;
+      opts.pointSize[1] = 8.f;
+      opts.cameraPosition = glm::vec3{0.f, -10.f, -22.f};
+      break;
+    case Preset::YinYang:  // two clusters chasing each other
+      opts.numParticles = 40528;
+      opts.numAttractors = 2;
+      opts.gravity = 0.06f;
+      opts.power = 1.5f;
+      opts.soften = 0.05f;
+      opts.integrator = 8;
+      opts.tailSize = 100;
+      opts.tailSampleTime = 0.03f;
+      opts.tailIntensity = 0.03f;
+      opts.tailFadeOut = 1.f;
+      opts.pointSize[1] = 4.f;
+      opts.colors[0] = {5.f / 255.f, 60.f / 255.f, 129.f / 255.f, 1.f};
+      break;
+    case Preset::Apple:
+      attractToModel(kApple);
+      opts.numParticles = 1024 * 1024;
+      opts.pointSize[1] = 2.f;
+      opts.cameraPosition = glm::vec3{0.f, -14.f, -12.f};
+      opts.cameraTarget = glm::vec3{0.f, -3.5f, 0.f};
+      break;
+    case Preset::Fox:
+      attractToModel(kFox0);
+      opts.numParticles = 200000;
+      opts.pointSize[1] = 1.f;
+      opts.cameraPosition = glm::vec3{-19.f, -8.f, -3.f};
+      opts.cameraTarget = glm::vec3{-3.f, -4.f, 0.f};
+      break;
+    case Preset::FoxTrail:  // few particles, long tails
+      attractToModel(kFox0);
+      opts.numParticles = 5000;
+      opts.numAttractors = 2;
+      opts.tailSize = 200;
+      opts.lineWidth = 2.f;
+      opts.pointSize[0] = 4.f;
+      opts.pointSize[1] = 8.f;
+      opts.cameraPosition = glm::vec3{-19.f, -8.f, -3.f};
+      opts.cameraTarget = glm::vec3{-3.f, -4.f, 0.f};
+      break;
+    case Preset::Ship:
+      attractToModel(kShip);
+      opts.numParticles = 100000;
+      opts.numAttractors = 4;
+      opts.pointSize[1] = 4.f;
+      opts.cameraPosition = glm::vec3{0.f, -13.f, -27.f};
+      opts.cameraTarget = glm::vec3{0.f, -10.f, 0.f};
+      opts.colors[1] = {0.f, 205.f / 255.f, 20.f / 255.f, 1.f};
+      opts.colors[2] = {41.f / 255.f, 140.f / 255.f, 143.f / 255.f, 1.f};
+      opts.colors[3] = {160.f / 255.f, 160.f / 255.f, 40.f / 255.f, 1.f};
+      break;
+  }
+  initFromOptions();
+}
+
 void VgeExample::setOptions(const std::optional<Options>& opts) {
   if (opts.has_value()) {
     this->opts = opts.value();
     // overwrite cli args for restart run
-    numAttractors = static_cast<uint32_t>(this->opts.numAttractors);
-    numParticles = static_cast<uint32_t>(this->opts.numParticles);
-    rotationVelocity = this->opts.rotationVelocity;
-    tailSampleTime = this->opts.tailSampleTime;
-    tailSize = static_cast<uint32_t>(this->opts.tailSize);
-    integrator = static_cast<uint32_t>(this->opts.integrator);
-    cameraController.moveSpeed = this->opts.moveSpeed;
-    attractionType = static_cast<uint32_t>(this->opts.attractionType);
-    desiredSharedDataSize =
-        static_cast<uint32_t>(this->opts.desiredSharedDataSize);
+    initFromOptions();
   } else {
     // save cli args for initial run
     this->opts.numAttractors = static_cast<int32_t>(numAttractors);

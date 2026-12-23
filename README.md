@@ -108,6 +108,7 @@ On Linux this also works without a display or a GPU, with the software driver fr
 
 ## [particle](src/examples/particle)
 - particle compute shader,
+- scenes: `--preset default|orbit|rosette|euler-drift|burst|yin-yang|apple|fox|fox-trail|ship`
 - references:
   - n body system: https://github.com/SaschaWillems/Vulkan/tree/master/examples/computenbody
   - model mesh attraction: https://github.com/byumjin/WebGL2-GPU-Particle

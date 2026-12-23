@@ -59,7 +59,8 @@ struct SpecializationData {
 };
 
 struct Options {
-  int32_t numParticles{1024};
+  int32_t preset = 0;
+  int32_t numParticles{1024 * 4 * 6};
   int32_t numAttractors{6};
   std::vector<std::vector<float>> colors = {
       {5.f / 255.f, 12.f / 255.f, 129.f / 255.f, 1.f},
@@ -73,8 +74,8 @@ struct Options {
   float gravity = 0.02f;
   float power = 1.f;
   float soften = 0.001f;
-  int32_t tailSize = 300;
-  float tailSampleTime = 0.1;
+  int32_t tailSize = 30;
+  float tailSampleTime = 0.05f;
   int32_t integrator = 1;
   float moveSpeed = 10.f;
   float lineWidth = 1.0f;
@@ -85,6 +86,8 @@ struct Options {
   float animationSpeed = 0.1;
   float tailIntensity = 1.0;
   float tailFadeOut = 2.0;
+  glm::vec3 cameraPosition{0.f, -20.f, -20.f};
+  glm::vec3 cameraTarget{0.f};
 };
 
 struct AnimatedVertex {
@@ -108,6 +111,24 @@ public:
   void setupCommandLineParser(CLI::App& app, Options& opts);
   // copy option values to member variables
   void initFromOptions();
+
+  // Ready-made settings that belong together. They take effect on a restart.
+  enum class Preset : int {
+    Default = 0,
+    Orbit,
+    Rosette,
+    EulerDrift,
+    Burst,
+    YinYang,
+    Apple,
+    Fox,
+    FoxTrail,
+    Ship
+  };
+  static constexpr const char* kPresetNames[] = {
+      "default",  "orbit", "rosette", "euler-drift", "burst",
+      "yin-yang", "apple", "fox",     "fox-trail",   "ship"};
+  void applyPreset(Preset preset);
 
   void loadAssets();
   void createDescriptorPool();
