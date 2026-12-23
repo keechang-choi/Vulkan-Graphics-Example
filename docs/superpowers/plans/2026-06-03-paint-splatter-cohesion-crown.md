@@ -27,7 +27,7 @@ This repo has **no unit-test framework**; the example is verified by running it.
 - **clang-format:** run `clang-format -i` on every edited `.cpp/.hpp` before each commit (user rule). Shaders (`.comp`) are not clang-formatted.
 - **rtk:** prefix shell commands with `rtk`.
 - **World convention (locked):** screen-up = world −Y; gravity +Y; floor at y=0; fluid/spoids at y<0. Do not change any signs.
-- All file paths below are relative to the repo root `C:\Users\rlckd\Desktop\kc\Vulkan-Graphics-Example`.
+- All file paths below are relative to the repo root.
 
 ## ComputeUbo field offsets (for the GLSL UBO blocks)
 

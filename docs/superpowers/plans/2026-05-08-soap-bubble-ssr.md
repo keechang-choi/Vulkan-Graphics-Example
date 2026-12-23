@@ -18,7 +18,7 @@
 - All `.cpp/.hpp` edits MUST be passed through `rtk clang-format -i <file>` before commit.
 - Build: `rtk ./mingwBuild.bat Debug` (cd to repo root). Produces `build/soap_bubble.exe` and `*.spv` next to each shader source. `.spv` files are gitignored — never `git add` them.
 - Run: `rtk ./build/soap_bubble.exe --model sphere` (validation layer on for Debug). Zero new VUIDs is the bar.
-- Working directory throughout: repo root `C:\Users\rlckd\Desktop\kc\Vulkan-Graphics-Example`.
+- Working directory throughout: repo root.
 
 ---
 

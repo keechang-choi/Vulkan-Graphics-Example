@@ -21,7 +21,7 @@
 - All `.cpp/.hpp` edits MUST be passed through `rtk clang-format -i <file>` before commit.
 - Build: `rtk ./mingwBuild.bat Debug` (cd to repo root). It runs `ninja all && ninja Shaders`, producing `build/soap_bubble.exe` and updated `*.spv` next to each `.glsl`.
 - Run: `rtk ./build/soap_bubble.exe` (validation layer on for Debug build). New VUID errors must be 0. Pre-existing `VUID-02697` from PBR is unrelated and remains out of scope.
-- Working directory throughout: repo root `C:\Users\rlckd\Desktop\kc\Vulkan-Graphics-Example`.
+- Working directory throughout: repo root.
 
 ---
 

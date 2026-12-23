@@ -26,7 +26,7 @@ This repo has **no unit-test framework**; the example is verified by running it.
 - **clang-format:** run `clang-format -i` on every edited `.cpp/.hpp` before each commit (user rule). Shaders are NOT clang-formatted.
 - **rtk:** prefix shell commands with `rtk`.
 - **World convention (locked):** screen-up = world −Y; gravity +Y (down on screen); canvas floor at y=0; fluid/spoids at y<0.
-- All paths are relative to repo root `C:\Users\rlckd\Desktop\kc\Vulkan-Graphics-Example`.
+- All paths are relative to repo root.
 - **Density model constants:** fixed-point scale `densityScale` (default 1e5) and resolve clamp `maxDensity` (default 8.0) live in `ComputeUbo`. `EPS = 1/255` is a shader constant capping per-channel density of a fully saturated paint channel.
 
 ## File Structure

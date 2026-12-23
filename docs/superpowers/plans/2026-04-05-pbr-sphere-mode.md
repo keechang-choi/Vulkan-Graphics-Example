@@ -83,7 +83,7 @@ vk::raii::DescriptorSet sphereDummyDescriptorSet = nullptr;
 - [ ] **Step 5: Commit**
 
 ```bash
-cd C:/Users/rlckd/Desktop/kc/Vulkan-Graphics-Example
+cd "$(git rev-parse --show-toplevel)"
 rtk git add src/examples/pbr/pbr.hpp
 rtk git commit -m "feat(pbr): extend data structures for sphere mode and debug view toggle"
 ```
@@ -120,7 +120,7 @@ layout (set = 1, binding = 0) uniform ModelUbo
 - [ ] **Step 2: Compile mrt.vert to verify no errors**
 
 ```bash
-cd C:/Users/rlckd/Desktop/kc/Vulkan-Graphics-Example
+cd "$(git rev-parse --show-toplevel)"
 glslangValidator -V shaders/pbr/mrt.vert -o shaders/pbr/mrt.vert.spv
 ```
 
@@ -622,7 +622,7 @@ rtk git commit -m "feat(pbr): add showDebugViews and useSpheres UI controls"
 - [ ] **Step 1: Build Shaders target**
 
 ```bash
-cd C:/Users/rlckd/Desktop/kc/Vulkan-Graphics-Example/build
+cd "$(git rev-parse --show-toplevel)/build"
 cmake --build . --target Shaders
 ```
 
@@ -654,7 +654,7 @@ Expected:
 - [ ] **Step 5: Commit SPV artifacts and final build output**
 
 ```bash
-cd C:/Users/rlckd/Desktop/kc/Vulkan-Graphics-Example
+cd "$(git rev-parse --show-toplevel)"
 rtk git add shaders/pbr/mrt.vert.spv shaders/pbr/mrt.frag.spv
 rtk git commit -m "build: update mrt shader spv for pbr sphere mode"
 ```

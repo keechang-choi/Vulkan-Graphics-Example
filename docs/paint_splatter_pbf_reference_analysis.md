@@ -1,7 +1,7 @@
 # Paint Splatter — PBF Reference Analysis (yuki-koyama/position-based-fluids)
 
 Analysis of the reference CPU PBF implementation at
-`C:\Users\rlckd\Desktop\kc\position-based-fluids` (Yuki Koyama, MIT), a faithful
+`position-based-fluids` (Yuki Koyama, MIT), a faithful
 single-threaded C++ implementation of Macklin & Müller 2013. Read against our GPU
 `paint_splatter` solver to validate the theory behind the **M8 cohesion / crown
 fix** (design: re-match `rho0` to the actual droplet packing so incompressibility
