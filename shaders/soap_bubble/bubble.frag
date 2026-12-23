@@ -255,7 +255,10 @@ void main() {
     vec2 uv = (ndc.xy / ndc.w) * 0.5 + 0.5;
     if (all(greaterThanEqual(uv, vec2(0.0))) &&
         all(lessThanEqual(uv, vec2(1.0)))) {
-      envT = texture(sceneColor, uv).rgb;
+      // The scene was drawn with exposure and gamma. Undo both, because they
+      // are applied to the result below.
+      envT = pow(texture(sceneColor, uv).rgb, vec3(params.iblGamma)) /
+             max(params.iblExposure, 1e-3);
     } else {
       envT = textureLod(prefilteredCubemap, T_dir, lod).rgb;
     }
