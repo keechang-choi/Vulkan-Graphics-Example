@@ -1,5 +1,7 @@
 #include "pbd.hpp"
 
+#include "vgeu_random.hpp"
+
 // libs
 #define GLM_FORCE_RADIANS
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
@@ -14,7 +16,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <random>
 #include <unordered_set>
 
 namespace {
@@ -626,9 +627,7 @@ void VgeExample::loadAssets() {
       vertices[i].uv = modelVertices[i].uv;
     }
 
-    std::default_random_engine rndEngine;
-    rndEngine.seed(1111);
-    std::uniform_real_distribution<float> uniformDist(0.f, 1.f);
+    vgeu::Random random(1111);
 
     float rectScale = simulation2DSceneScale;
     int n = simulationsNumParticles[5];
@@ -640,9 +639,9 @@ void VgeExample::loadAssets() {
       avgScale += circleScale;
       vgeu::TransformComponent transform;
       transform.translation =
-          glm::vec3{std::clamp(rectScale * uniformDist(rndEngine), circleScale,
+          glm::vec3{std::clamp(rectScale * random.uniform(), circleScale,
                                rectScale - circleScale),
-                    /*std::clamp(-rectScale * uniformDist(rndEngine),
+                    /*std::clamp(-rectScale * random.uniform(),
                                -rectScale + circleScale, -circleScale)*/
                     -circleScale * 2.f * (i + 0.5f), 0.f};
       // NOTE: ccw triangle
@@ -1047,9 +1046,7 @@ void VgeExample::setupDynamicUbo() {
     dynamicUbo[instanceIndex].modelColor = glm::vec4{0.f};
   }
 
-  std::default_random_engine rndEngine;
-  rndEngine.seed(1111);
-  std::uniform_real_distribution<float> uniformDist(0.f, 1.f);
+  vgeu::Random random(1111);
   {
     uint32_t simulationIndex = 0;
     auto& simulationParticles = simulationsParticles[simulationIndex];
@@ -1082,17 +1079,17 @@ void VgeExample::setupDynamicUbo() {
     auto& simulationParticles = simulationsParticles[simulationIndex];
     size_t n = simulationParticles.size();
     for (auto i = 0; i < n; i++) {
-      float radius = 0.1f + 0.2f * uniformDist(rndEngine);
+      float radius = 0.1f + 0.2f * random.uniform();
       float mass = glm::pi<float>() * radius * radius;
       size_t instanceIndex =
           findInstances("circle" + std::to_string(simulationIndex + 1) + "-" +
                         std::to_string(i))[0];
       simulationParticles[i].pos =
-          glm::vec4{rectScale * uniformDist(rndEngine),
-                    -rectScale * uniformDist(rndEngine), 0.f, radius};
+          glm::vec4{rectScale * random.uniform(), -rectScale * random.uniform(),
+                    0.f, radius};
       simulationParticles[i].vel =
-          glm::vec4{(-1.f + 2.f * uniformDist(rndEngine)) * 2.f,
-                    (-1.f + 2.f * uniformDist(rndEngine)) * 2.f, 0.f, mass};
+          glm::vec4{(-1.f + 2.f * random.uniform()) * 2.f,
+                    (-1.f + 2.f * random.uniform()) * 2.f, 0.f, mass};
       modelInstances[instanceIndex].transform.translation =
           glm::vec3{+quadScale + rectScale, -rectScale, 0.f};
       modelInstances[instanceIndex].transform.scale =
@@ -1110,7 +1107,7 @@ void VgeExample::setupDynamicUbo() {
     auto& simulationParticles = simulationsParticles[simulationIndex];
     size_t n = simulationParticles.size();
     for (auto i = 0; i < n; i++) {
-      float radius = 0.1f + 0.2f * uniformDist(rndEngine);
+      float radius = 0.1f + 0.2f * random.uniform();
       float mass = glm::pi<float>() * radius * radius;
       size_t instanceIndex =
           findInstances("circle" + std::to_string(simulationIndex + 1) + "-" +

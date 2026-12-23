@@ -1,5 +1,7 @@
 #include "particle.hpp"
 
+#include "vgeu_random.hpp"
+
 // libs
 #define GLM_FORCE_RADIANS
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
@@ -13,7 +15,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <random>
 #include <unordered_set>
 
 namespace {
@@ -664,10 +665,7 @@ void VgeExample::createStorageBuffers() {
   }
 
   std::vector<Particle> particles;
-  std::default_random_engine rndEngine;
-  rndEngine.seed(1111);
-  std::normal_distribution<float> normalDist(0.0f, 1.0f);
-  std::uniform_real_distribution<float> uniformDist(0.f, 1.f);
+  vgeu::Random random(1111);
 
   // std::vector<float> colors{
   //     //::packColor(2, 20, 200),
@@ -702,27 +700,27 @@ void VgeExample::createStorageBuffers() {
         mass = attractionType == 0 ? 90000.0f : 100.f;
       } else {
         position = attractors[i] + glm::vec3{
-                                       normalDist(rndEngine),
-                                       normalDist(rndEngine),
-                                       normalDist(rndEngine),
+                                       random.normal(),
+                                       random.normal(),
+                                       random.normal(),
                                    } * 0.75f;
         float len = glm::length(glm::normalize(position - attractors[i]));
         position.y *= 2.0f - (len * len);
 
         // velocity = (glm::vec3{
-        //                 normalDist(rndEngine),
-        //                 normalDist(rndEngine),
-        //                 normalDist(rndEngine),
+        //                 random.normal(),
+        //                 random.normal(),
+        //                 random.normal(),
         //             } * 0.2f -
         //             glm::normalize(position)) *
         //            10.0f;
         glm::vec3 angular =
             glm::vec3(0.5f, 1.5f, 0.5f) * (((i % 2) == 0) ? 1.0f : -1.0f);
         velocity = glm::cross((position - attractors[i]), angular) +
-                   glm::vec3(normalDist(rndEngine), normalDist(rndEngine),
-                             normalDist(rndEngine) * 0.025f);
+                   glm::vec3{random.normal(), random.normal(),
+                             random.normal() * 0.025f};
 
-        mass = (normalDist(rndEngine) * 0.5f + 0.5f) * 75.f;
+        mass = (random.normal() * 0.5f + 0.5f) * 75.f;
       }
       glm::vec3 rot =
           glm::cross(glm::vec3{0.f, -1.0f, 0.f}, glm::normalize(attractors[i]));
@@ -731,8 +729,8 @@ void VgeExample::createStorageBuffers() {
       particle.vel = glm::vec4(velocity, colorOffset);
       if (attractionType == 1) {
         // mesh attraction uniform distributed region
-        float r1 = uniformDist(rndEngine);
-        float r2 = uniformDist(rndEngine);
+        float r1 = random.uniform();
+        float r2 = random.uniform();
         particle.attractionWeight.x = std::sqrt(r1) * (1.f - r2);
         particle.attractionWeight.y = std::sqrt(r1) * r2;
         // initial pos
