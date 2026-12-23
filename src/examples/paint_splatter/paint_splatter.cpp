@@ -462,7 +462,6 @@ void VgeExample::restartSimulation() {
   liveCountDisplay = 0;
   liveUpperFromReadback = kMaxParticles;
   liveReadbackValid.assign(MAX_CONCURRENT_FRAMES, 0);
-  liveCopyCumEmitted.assign(MAX_CONCURRENT_FRAMES, 0);
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     vgeu::oneTimeSubmit(
         device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
@@ -853,14 +852,16 @@ void VgeExample::saveCanvasPng() {
   // deposit/sample). Heavy but correct, and Save is a rare manual action.
   device.waitIdle();
 
-  vgeu::VgeuBuffer staging(globalAllocator->getAllocator(), 4u, w * h,
-                           vk::BufferUsageFlagBits::eTransferDst,
-                           VMA_MEMORY_USAGE_AUTO,
-                           VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
-                               VMA_ALLOCATION_CREATE_MAPPED_BIT);
+  pngCopy = std::make_unique<vgeu::VgeuBuffer>(
+      globalAllocator->getAllocator(), 4u, w * h,
+      vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+      VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+          VMA_ALLOCATION_CREATE_MAPPED_BIT);
+  pngFence = vk::raii::Fence(device, vk::FenceCreateInfo());
 
   vgeu::oneTimeSubmit(
-      device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
+      device, commandPool, queue, *pngFence,
+      [&](const vk::raii::CommandBuffer& cmd) {
         vk::ImageSubresourceRange range(vk::ImageAspectFlagBits::eColor, 0, 1,
                                         0, 1);
         // Transition GENERAL -> TRANSFER_SRC_OPTIMAL for the copy (also makes
@@ -884,7 +885,7 @@ void VgeExample::saveCanvasPng() {
             vk::Offset3D(0, 0, 0), vk::Extent3D(w, h, 1));
         cmd.copyImageToBuffer(canvasImage->getImage(),
                               vk::ImageLayout::eTransferSrcOptimal,
-                              staging.getBuffer(), region);
+                              pngCopy->getBuffer(), region);
         vk::ImageMemoryBarrier backToGeneral(
             vk::AccessFlagBits::eTransferRead,
             vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eShaderRead,
@@ -898,6 +899,16 @@ void VgeExample::saveCanvasPng() {
                             backToGeneral);
       });
 
+  finishCanvasPng();
+}
+
+// The copy has arrived when saveCanvasPng() calls this, except in the web
+// version: there render() calls it until it has.
+void VgeExample::finishCanvasPng() {
+  if (!pngCopy || pngFence.getStatus() != vk::Result::eSuccess) return;
+  const uint32_t w = kCanvasTexRes;
+  const uint32_t h = kCanvasTexRes;
+
   // Timestamped filename (relative to cwd = build/).
   std::time_t t = std::time(nullptr);
   std::tm tm{};
@@ -910,8 +921,10 @@ void VgeExample::saveCanvasPng() {
   std::strftime(name, sizeof(name), "paint_%Y%m%d_%H%M%S.png", &tm);
 
   int ok = stbi_write_png(name, static_cast<int>(w), static_cast<int>(h), 4,
-                          staging.getMappedData(), static_cast<int>(w * 4u));
+                          pngCopy->getMappedData(), static_cast<int>(w * 4u));
+  pngCopy.reset();
   if (ok) {
+    vgeu::offerDownload(name);
     saveStatus = std::string("saved ") + name;
     std::cout << "[paint_splatter] " << saveStatus << std::endl;
   } else {
@@ -1913,13 +1926,12 @@ void VgeExample::createLiveCountBuffers() {
             vk::BufferUsageFlagBits::eTransferSrc,   // copy -> readback
         VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0));
     liveCountReadbackBuffers.push_back(std::make_unique<vgeu::VgeuBuffer>(
-        globalAllocator->getAllocator(), sizeof(uint32_t), 1,
+        globalAllocator->getAllocator(), sizeof(uint32_t), 2,
         vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
             VMA_ALLOCATION_CREATE_MAPPED_BIT));
   }
   liveReadbackValid.assign(MAX_CONCURRENT_FRAMES, 0);
-  liveCopyCumEmitted.assign(MAX_CONCURRENT_FRAMES, 0);
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     vgeu::oneTimeSubmit(
         device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
@@ -3164,10 +3176,13 @@ void VgeExample::consumeParticleReadback() {
 void VgeExample::consumeLiveCountReadback() {
   uint32_t slot = currentFrameIndex;
   if (!liveReadbackValid[slot]) return;
-  uint32_t r = *static_cast<const uint32_t*>(
+  const auto* copy = static_cast<const uint32_t*>(
       liveCountReadbackBuffers[slot]->getMappedData());
+  const uint32_t r = copy[0];
   liveCountDisplay = std::min(r, kMaxParticles);
-  uint64_t since = cumEmitted - liveCopyCumEmitted[slot];
+  // The copy brings its own cumEmitted, so the two always belong together: in
+  // the web version it arrives some frames later than the fence says.
+  const uint32_t since = static_cast<uint32_t>(cumEmitted) - copy[1];
   uint64_t bound = static_cast<uint64_t>(r) + since;
   liveUpperFromReadback =
       static_cast<uint32_t>(std::min<uint64_t>(bound, kMaxParticles));
@@ -3182,6 +3197,8 @@ void VgeExample::render() {
   // M6-C-2: count this frame's fresh emits (feeds the dispatch upper bound),
   // including the wet film a restart below may lay down.
   emittedThisFrame = 0;
+
+  finishCanvasPng();
 
   if (hideUi) {
     uiOverlay->setVisible(false);
@@ -3471,8 +3488,10 @@ void VgeExample::buildComputeCommandBuffers() {
       ccmd.copyBuffer(liveCountBuffers[currentFrameIndex]->getBuffer(),
                       liveCountReadbackBuffers[currentFrameIndex]->getBuffer(),
                       vk::BufferCopy(0, 0, sizeof(uint32_t)));
+      ccmd.updateBuffer<uint32_t>(
+          liveCountReadbackBuffers[currentFrameIndex]->getBuffer(),
+          sizeof(uint32_t), static_cast<uint32_t>(cumEmitted));
       liveReadbackValid[currentFrameIndex] = 1;
-      liveCopyCumEmitted[currentFrameIndex] = cumEmitted;
     }
   }  // if (simAdvance)
 

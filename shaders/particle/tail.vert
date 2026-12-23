@@ -18,11 +18,6 @@ layout (std430, set = 0, binding = 1) readonly buffer Tails
     vec4 tails[ ];
 };
 
-out gl_PerVertex
-{
-	vec4 gl_Position;
-	float gl_PointSize;
-};
 
 
 // https://stackoverflow.com/questions/6893302/decode-rgb-value-to-single-float-without-bit-shift-in-glsl
@@ -49,7 +44,6 @@ void main ()
 	uint slots = globalUbo.tailRing.y;
 	vec4 inPos = tails[particle * slots + (globalUbo.tailRing.x + slots - age) % slots];
 
-	gl_PointSize = 3.0;
 	vec4 eyePos = globalUbo.view * vec4(inPos.x, inPos.y, inPos.z, 1.0); 
 	gl_Position = globalUbo.projection * eyePos;
     float tailSize = globalUbo.tailInfo.x;

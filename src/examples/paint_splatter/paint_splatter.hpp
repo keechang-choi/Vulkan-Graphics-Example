@@ -526,6 +526,9 @@ private:
   // build/paint_<timestamp>.png. device.waitIdle (simplest correct) -> copy the
   // GENERAL-layout RGBA8 image to a host-visible buffer -> stbi_write_png.
   void saveCanvasPng();
+  void finishCanvasPng();
+  std::unique_ptr<vgeu::VgeuBuffer> pngCopy;  // while saving
+  vk::raii::Fence pngFence = nullptr;
   bool saveRequested = false;  // set by the ImGui button, handled in render()
   std::string saveStatus;      // last save result, shown in the ImGui panel
   std::unique_ptr<vgeu::VgeuImage> canvasImage;
@@ -714,8 +717,7 @@ private:
   // ImGui display + to shrink the dispatch upper bound. NOT used for
   // correctness (the GPU guards handle that), only to keep dispatch tight.
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> liveCountReadbackBuffers;
-  std::vector<uint8_t> liveReadbackValid;    // per slot: a copy has been made
-  std::vector<uint64_t> liveCopyCumEmitted;  // cumEmitted snapshot at the copy
+  std::vector<uint8_t> liveReadbackValid;  // per slot: a copy has been made
   uint64_t cumEmitted = 0;        // all-time emitted particle count (monotonic)
   uint32_t emittedThisFrame = 0;  // reset each frame; feeds the dispatch bound
   uint32_t liveCountDisplay = 0;  // last read-back live count (ImGui/debug)

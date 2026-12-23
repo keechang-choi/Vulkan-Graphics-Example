@@ -32,7 +32,22 @@ struct ParticleCalculate{
 	vec4 prevPos;
 	vec4 pos;
 	vec4 vel;
+#ifdef VGE_WEB
+	// WGSL has no float atomics: these are the bits of floats, see atomicAddVec3
+	uint corr[4];
+	uint normal[4];
+#else
 	vec4 corr;	
+	vec4 normal;
+#endif
+};
+
+// The same layout, for read-only access
+struct ParticleCalculatePrev{
+	vec4 prevPos;
+	vec4 pos;
+	vec4 vel;
+	vec4 corr;
 	vec4 normal;
 };
 
@@ -103,8 +118,38 @@ layout (std430, set = 4, binding = 1) buffer RenderParticleSSBO{
 };
 
 layout (std430, set = 4, binding = 2) readonly buffer PrevCalculateParticleSSBO{
-	ParticleCalculate prevCalculateParticles[ ];
+	ParticleCalculatePrev prevCalculateParticles[ ];
 };
+
+#ifdef VGE_WEB
+vec4 getCorr(in uint idx){
+	return vec4(uintBitsToFloat(calculateParticles[idx].corr[0]), uintBitsToFloat(calculateParticles[idx].corr[1]),
+		uintBitsToFloat(calculateParticles[idx].corr[2]), 0.0);
+}
+vec4 getNormal(in uint idx){
+	return vec4(uintBitsToFloat(calculateParticles[idx].normal[0]), uintBitsToFloat(calculateParticles[idx].normal[1]),
+		uintBitsToFloat(calculateParticles[idx].normal[2]), 0.0);
+}
+void clearCorr(in uint idx){
+	for(int i=0;i<4;i++) atomicExchange(calculateParticles[idx].corr[i], 0u);
+}
+void clearNormal(in uint idx){
+	for(int i=0;i<4;i++) atomicExchange(calculateParticles[idx].normal[i], 0u);
+}
+#define ATOMIC_ADD_FLOAT(bits, value) { \
+	uint expected = bits; \
+	while(true){ \
+		uint found = atomicCompSwap(bits, expected, floatBitsToUint(uintBitsToFloat(expected) + (value))); \
+		if(found == expected) break; \
+		expected = found; \
+	} \
+}
+#else
+vec4 getCorr(in uint idx){ return calculateParticles[idx].corr; }
+vec4 getNormal(in uint idx){ return calculateParticles[idx].normal; }
+void clearCorr(in uint idx){ calculateParticles[idx].corr = vec4(0.0); }
+void clearNormal(in uint idx){ calculateParticles[idx].normal = vec4(0.0); }
+#endif
 
 shared uint spinlock;
 
@@ -147,7 +192,7 @@ void initializeParticles(in uint xIdx){
 	calculateParticles[xIdx].pos = initialTransform * vec4(verticesIn[xIdx].pos.xyz, 1.0);
 	calculateParticles[xIdx].pos.w = invMass;
 	calculateParticles[xIdx].vel = vec4(0.0);
-	calculateParticles[xIdx].normal = vec4(0.0);
+	clearNormal(xIdx);
 }
 
 void initializeConstraints(in uint xIdx){
@@ -174,9 +219,9 @@ void integrate(in uint xIdx){
 	calculateParticles[xIdx].prevPos = prevCalculateParticles[xIdx].pos;
 	calculateParticles[xIdx].vel = prevCalculateParticles[xIdx].vel + computeUbo.gravity * sdt;
 	calculateParticles[xIdx].pos = prevCalculateParticles[xIdx].pos + calculateParticles[xIdx].vel * sdt;
-	calculateParticles[xIdx].corr = vec4(0.0);
+	clearCorr(xIdx);
 	// zero normal before add
-	calculateParticles[xIdx].normal = vec4(0.0);
+	clearNormal(xIdx);
 	
 	if(computeUbo.clickData.w == 1.0){
 		if(computeUbo.dragParticleIdx.x != -1){
@@ -278,6 +323,15 @@ void solveDistanceConstraintsGauss(in uint xIdx){
 // need spinlock shared variable when atomicAdd not supported
 // type : 0 -> normal,  1 -> corr
 void atomicAddVec3(in bool atomicAddSupported, in uint idx, in vec3 add, in uint type){
+#ifdef VGE_WEB
+	for(int i=0;i<3;i++){
+		if(type == 0){
+			ATOMIC_ADD_FLOAT(calculateParticles[idx].normal[i], add[i])
+		}else if(type == 1){
+			ATOMIC_ADD_FLOAT(calculateParticles[idx].corr[i], add[i])
+		}
+	}
+#else
 	if(atomicAddSupported){
 #ifdef COMPILE_ATOMIC_ADD
 		if(type == 0){
@@ -312,6 +366,7 @@ void atomicAddVec3(in bool atomicAddSupported, in uint idx, in vec3 add, in uint
 			}
 		}	
 	}
+#endif
 }
 
 void solveDistanceConstraintsJacobi(in uint xIdx){
@@ -349,7 +404,7 @@ void addCorrections(in uint xIdx){
 	if(xIdx >= calculateParticles.length()){
 		return;
 	}
-	calculateParticles[xIdx].pos += calculateParticles[xIdx].corr * computeUbo.jacobiScale;
+	calculateParticles[xIdx].pos += getCorr(xIdx) * computeUbo.jacobiScale;
 }
 
 void updateVel(in uint xIdx){
@@ -405,7 +460,7 @@ void updateNormals(in uint xIdx){
 	// NOTE: will be normalized in vertex shader
 	if(computeUbo.atomicAdd != 0){
 		for(uint i=0;i<3;i++){
-			renderParticles[3*xIdx+i].normal = normalize(calculateParticles[indicesIn[3*xIdx+i]].normal);
+			renderParticles[3*xIdx+i].normal = normalize(getNormal(indicesIn[3*xIdx+i]));
 		}
 	}
 }

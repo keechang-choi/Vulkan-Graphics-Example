@@ -167,13 +167,14 @@ vk::raii::ShaderModule createShaderModule(const vk::raii::Device& device,
 // record, submit, then wait for the queue to be idle.
 template <typename Func>
 void oneTimeSubmit(const vk::raii::CommandBuffer& commandBuffer,
-                   const vk::raii::Queue& queue, const Func& func) {
+                   const vk::raii::Queue& queue, const Func& func,
+                   vk::Fence fence = nullptr) {
   commandBuffer.begin(vk::CommandBufferBeginInfo(
       vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
   func(commandBuffer);
   commandBuffer.end();
   vk::SubmitInfo submitInfo(nullptr, nullptr, *commandBuffer);
-  queue.submit(submitInfo, nullptr);
+  queue.submit(submitInfo, fence);
   queue.waitIdle();
 }
 
@@ -185,6 +186,22 @@ void oneTimeSubmit(const vk::raii::Device& device,
       device, {*commandPool, vk::CommandBufferLevel::ePrimary, 1});
   oneTimeSubmit(commandBuffers.front(), queue, func);
 }
+// For work with results that the CPU reads. The web version cannot wait for
+// the GPU: check fence.getStatus(), and if they are not there yet, try again in
+// the next frames. On the desktop they always are.
+template <typename Func>
+void oneTimeSubmit(const vk::raii::Device& device,
+                   const vk::raii::CommandPool& commandPool,
+                   const vk::raii::Queue& queue, vk::Fence fence,
+                   const Func& func) {
+  vk::raii::CommandBuffers commandBuffers(
+      device, {*commandPool, vk::CommandBufferLevel::ePrimary, 1});
+  oneTimeSubmit(commandBuffers.front(), queue, func, fence);
+}
+
+// The web version offers a file that the program has written as a download.
+// Does nothing on the desktop.
+void offerDownload(const std::string& path);
 
 // transition by image memory barrier.
 // internally select stage, accessMask.

@@ -13,7 +13,10 @@ endforeach()
 
 # ---- Vulkan -----------------------------------------------------------------
 # The SDK (or distro packages) provides the loader library and glslangValidator.
-find_package(Vulkan REQUIRED)
+# The web build has no loader: src/webgpu implements the functions.
+if(NOT EMSCRIPTEN)
+  find_package(Vulkan REQUIRED)
+endif()
 
 # Vulkan-Hpp only compiles against the exact Vulkan header version it was
 # generated from. Prefer the headers pinned by its own submodule, so that any
@@ -43,14 +46,25 @@ add_library(vge_vulkan INTERFACE)
 target_include_directories(vge_vulkan SYSTEM INTERFACE
   "${VGE_VULKAN_HEADERS}"
   "${VGE_EXTERNAL_DIR}/Vulkan-Hpp")
-target_link_libraries(vge_vulkan INTERFACE ${Vulkan_LIBRARIES})
+if(EMSCRIPTEN)
+  target_compile_definitions(vge_vulkan INTERFACE VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL=0)
+else()
+  target_link_libraries(vge_vulkan INTERFACE ${Vulkan_LIBRARIES})
+endif()
 
 # ---- GLFW -------------------------------------------------------------------
-set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory("${VGE_EXTERNAL_DIR}/glfw" EXCLUDE_FROM_ALL)
+if(EMSCRIPTEN)
+  # The GLFW port of Emscripten: canvas, mouse and keyboard.
+  add_library(glfw INTERFACE)
+  target_compile_options(glfw INTERFACE --use-port=contrib.glfw3)
+  target_link_options(glfw INTERFACE --use-port=contrib.glfw3)
+else()
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${VGE_EXTERNAL_DIR}/glfw" EXCLUDE_FROM_ALL)
+endif()
 
 # ---- Dear ImGui -------------------------------------------------------------
 file(GLOB IMGUI_SRC CONFIGURE_DEPENDS "${VGE_EXTERNAL_DIR}/imgui/*.cpp")
@@ -60,6 +74,12 @@ add_library(imgui STATIC
   "${VGE_EXTERNAL_DIR}/imgui/backends/imgui_impl_vulkan.cpp")
 target_include_directories(imgui SYSTEM PUBLIC "${VGE_EXTERNAL_DIR}/imgui")
 target_link_libraries(imgui PUBLIC glfw vge_vulkan)
+if(EMSCRIPTEN)
+  # Holds a VkDescriptorSet, which has 64 bits even where pointers have 32.
+  target_compile_definitions(imgui PUBLIC "ImTextureID=unsigned long long")
+  # New in the Clang of Emscripten, not ours to fix.
+  target_compile_options(imgui PRIVATE -Wno-nontrivial-memcall)
+endif()
 
 # ---- Header-only libraries --------------------------------------------------
 add_library(vge_headers INTERFACE)

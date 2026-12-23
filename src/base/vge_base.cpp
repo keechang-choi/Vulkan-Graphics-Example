@@ -45,7 +45,11 @@ void VgeBase::initVulkan() {
   }
   // NOTE: all vk::raii class have no copy assignment operator.
   // -> omit std::move
+#if VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL
   context = std::make_unique<vk::raii::Context>();
+#else
+  context = std::make_unique<vk::raii::Context>(vkGetInstanceProcAddr);
+#endif
   instance = vgeu::createInstance(*context, title, title, settings.validation,
                                   apiVersion);
 
@@ -166,6 +170,13 @@ void VgeBase::prepare() {
 }
 
 void VgeBase::renderLoop() {
+  beginRenderLoop();
+  while (renderFrame()) {
+  }
+  endRenderLoop();
+}
+
+void VgeBase::beginRenderLoop() {
   std::cout << "Call: render loop" << std::endl;
   destWidth = width;
   destHeight = height;
@@ -174,64 +185,75 @@ void VgeBase::renderLoop() {
   viewerTransform.translation = camera.getPosition();
   viewerTransform.rotation = camera.getRotationYXZ();
 
-  // Reported average: without the slower first frames and without the last one,
-  // which may write the screenshot.
-  const uint32_t warmUpFrames = maxFrames ? std::min(*maxFrames / 4, 30u) : 0;
-  auto measureStart = std::chrono::high_resolution_clock::now();
-  auto measureEnd = measureStart;
-  while (!vgeuWindow->shouldClose()) {
-    glfwPollEvents();
-    auto tStart = std::chrono::high_resolution_clock::now();
-    if (viewUpdated) {
-      viewUpdated = false;
-      viewChanged();
-    }
-    mouseData = vgeuWindow->getMouseInputs();
+  warmUpFrames = maxFrames ? std::min(*maxFrames / 4, 30u) : 0;
+  measureStart = std::chrono::high_resolution_clock::now();
+  measureEnd = measureStart;
+  tPrevEnd = measureStart;
+}
 
-    // UI overlay update
-    updateUIOverlay();
-    if (restart) break;
-
-    // NOTE: submitting cmd should be called after ui render()
-    render();
-    frameCounter++;
-    auto tEnd = std::chrono::high_resolution_clock::now();
-    auto tDiff =
-        std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-    frameTimer = fixedDt.value_or(tDiff / 1000.0f);
-    if (resized) {
-      frameTimer = 0.f;
-      resized = false;
-    }
-    paused = vgeuWindow->isPaused();
-
-    // camera update
-    if (cameraController.moveInPlaneXZ(vgeuWindow->getGLFWwindow(), frameTimer,
-                                       viewerTransform)) {
-      viewUpdated = true;
-    }
-
-    camera.setViewYXZ(viewerTransform.translation, viewerTransform.rotation);
-
-    // Convert to clamped timer value
-    if (!paused) {
-      timer += timerSpeed * frameTimer;
-      if (timer > 1.0) {
-        timer -= 1.0f;
-      }
-    }
-    float fpsTimer =
-        std::chrono::duration<double, std::milli>(tEnd - lastTimestamp).count();
-    if (fpsTimer > 1000.0f) {
-      lastFPS = (float)frameCounter * (1000.0f / fpsTimer);
-      frameCounter = 0;
-      lastTimestamp = tEnd;
-    }
-    tPrevEnd = tEnd;
-    if (submittedFrames == warmUpFrames) measureStart = tEnd;
-    if (maxFrames && submittedFrames + 1 == *maxFrames) measureEnd = tEnd;
-    if (maxFrames && submittedFrames >= *maxFrames) break;
+bool VgeBase::renderFrame() {
+  if (vgeuWindow->shouldClose()) return false;
+  glfwPollEvents();
+#ifdef __EMSCRIPTEN__
+  // Nothing in the frame waits for the display, the browser does it between
+  // the frames. A hidden tab gets none for a long time.
+  auto tStart = std::max(tPrevEnd, std::chrono::high_resolution_clock::now() -
+                                       std::chrono::milliseconds(100));
+#else
+  auto tStart = std::chrono::high_resolution_clock::now();
+#endif
+  if (viewUpdated) {
+    viewUpdated = false;
+    viewChanged();
   }
+  mouseData = vgeuWindow->getMouseInputs();
+
+  // UI overlay update
+  updateUIOverlay();
+  if (restart) return false;
+
+  // NOTE: submitting cmd should be called after ui render()
+  render();
+  frameCounter++;
+  auto tEnd = std::chrono::high_resolution_clock::now();
+  auto tDiff = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+  frameTimer = fixedDt.value_or(tDiff / 1000.0f);
+  if (resized) {
+    frameTimer = 0.f;
+    resized = false;
+  }
+  paused = vgeuWindow->isPaused();
+
+  // camera update
+  if (cameraController.moveInPlaneXZ(vgeuWindow->getGLFWwindow(), frameTimer,
+                                     viewerTransform)) {
+    viewUpdated = true;
+  }
+
+  camera.setViewYXZ(viewerTransform.translation, viewerTransform.rotation);
+
+  // Convert to clamped timer value
+  if (!paused) {
+    timer += timerSpeed * frameTimer;
+    if (timer > 1.0) {
+      timer -= 1.0f;
+    }
+  }
+  float fpsTimer =
+      std::chrono::duration<double, std::milli>(tEnd - lastTimestamp).count();
+  if (fpsTimer > 1000.0f) {
+    lastFPS = (float)frameCounter * (1000.0f / fpsTimer);
+    frameCounter = 0;
+    lastTimestamp = tEnd;
+  }
+  tPrevEnd = tEnd;
+  if (submittedFrames == warmUpFrames) measureStart = tEnd;
+  if (maxFrames && submittedFrames + 1 == *maxFrames) measureEnd = tEnd;
+  if (maxFrames && submittedFrames >= *maxFrames) return false;
+  return true;
+}
+
+void VgeBase::endRenderLoop() {
   device.waitIdle();
   if (maxFrames && submittedFrames > warmUpFrames + 1) {
     const std::chrono::duration<double, std::milli> elapsed =

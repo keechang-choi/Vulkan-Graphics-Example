@@ -22,6 +22,7 @@ Mainly tested on Windows, Linux builds are supported as well.
 | `mingw` | Windows | MinGW-w64 GCC | from `MINGW_PATH`, otherwise from `PATH` |
 | `gcc` | Linux | GCC | |
 | `clang` | Linux | Clang | |
+| `web` | any | Emscripten | runs in a browser with WebGPU, see [docs/10_web.md](docs/10_web.md) |
 
 Windows (default preset), then open a new terminal:
 ```
@@ -66,6 +67,7 @@ On Windows, [dev.ps1](dev.ps1) (PowerShell 7) shortens these commands:
 .\dev run cloth                # build and run one example
 .\dev run cloth -Toolchain msvc -Config Release --width 800
 .\dev shot pbr                 # render without a window to screenshots/pbr.png
+.\dev web cloth                # build for the browser and open it (docs/10_web.md)
 .\dev list                     # examples and presets
 .\dev clean                    # delete the build directory of a preset
 ```

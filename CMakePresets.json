@@ -93,6 +93,12 @@
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++"
       }
+    },
+    {
+      "name": "web",
+      "displayName": "Browser / Emscripten, WebGPU (see docs/10_web.md)",
+      "inherits": "ninja",
+      "toolchainFile": "${sourceDir}/cmake/EmscriptenToolchain.cmake"
     }
   ],
   "buildPresets": [
@@ -195,6 +201,16 @@
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
       }
+    },
+    {
+      "name": "web-debug",
+      "configurePreset": "web",
+      "configuration": "Debug"
+    },
+    {
+      "name": "web-release",
+      "configurePreset": "web",
+      "configuration": "Release"
     }
   ]
 }

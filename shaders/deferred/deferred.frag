@@ -31,6 +31,24 @@ layout (set = 0, binding = 6) uniform UBO
 	float farClamp;
 } ubo;
 
+#ifdef VGE_WEB
+// WebGPU has no filtering of depth textures.
+float readDepth(vec2 uv) {
+  ivec2 size = textureSize(samplerDepth, 0);
+  vec2 p = uv * vec2(size) - 0.5;
+  ivec2 base = ivec2(floor(p));
+  vec2 f = fract(p);
+  float d[4];
+  for (int i = 0; i < 4; i++) {
+    ivec2 texel = clamp(base + ivec2(i & 1, i >> 1), ivec2(0), size - 1);
+    d[i] = texelFetch(samplerDepth, texel, 0).r;
+  }
+  return mix(mix(d[0], d[1], f.x), mix(d[2], d[3], f.x), f.y);
+}
+#else
+float readDepth(vec2 uv) { return texture(samplerDepth, uv).r; }
+#endif
+
 void main() 
 {
 	// G buffer reading
@@ -74,8 +92,7 @@ void main()
 				outFragColor.rgb = texture(samplerEmissive, inUV).rgb;
 				break;
 			case 9:
-				vec4 depthRead = texture(samplerDepth, inUV);
-				float depth = depthRead.r;
+				float depth = readDepth(inUV);
 				// linearize depth
 				float signedDepth = depth * 2.0 - 1.0; // back to [-1,1]
 				float linearDepth = (2.0 * ubo.nearPlane * ubo.farPlane) / (ubo.farPlane + ubo.nearPlane - signedDepth * (ubo.farPlane - ubo.nearPlane));

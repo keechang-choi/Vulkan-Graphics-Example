@@ -13,6 +13,12 @@ if(MSVC)
   endif()
 endif()
 
+if(EMSCRIPTEN)
+  # The examples report errors with exceptions, Vulkan-Hpp as well.
+  target_compile_options(vge_options INTERFACE -fwasm-exceptions)
+  target_link_options(vge_options INTERFACE -fwasm-exceptions)
+endif()
+
 if(MINGW)
   # Vulkan-Hpp exceeds the default COFF section limit in debug builds.
   target_compile_options(vge_options INTERFACE -Wa,-mbig-obj)

@@ -16,6 +16,10 @@ void VgeuWindow::initWindow(bool headless) {
   if (!glfwInit()) throw std::runtime_error("failed to initialize GLFW");
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+#ifdef __EMSCRIPTEN__
+  // The swapchain has the size of the window, on any display.
+  glfwWindowHint(GLFW_SCALE_FRAMEBUFFER, GLFW_FALSE);
+#endif
 
   window =
       glfwCreateWindow(width, height, windowName.c_str(), nullptr, nullptr);

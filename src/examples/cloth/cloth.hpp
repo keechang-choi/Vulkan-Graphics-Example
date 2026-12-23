@@ -80,7 +80,7 @@ struct SimpleModel {
 };
 
 class SpatialHash {
- public:
+public:
   SpatialHash(const double spacing, const uint32_t maxNumObjects);
   void resetTable();
   // same adding order to addTableEntries()
@@ -93,7 +93,7 @@ class SpatialHash {
   void queryTri(const glm::dvec4& aabb,
                 std::vector<std::pair<uint32_t, uint32_t>>& queryIds);
 
- private:
+private:
   uint32_t hashDiscreteCoords(const int xi, const int yi, const int zi);
   int discreteCoord(const double coord);
   uint32_t hashPos(const glm::dvec3& pos);
@@ -204,7 +204,7 @@ struct VertexInfos {
 
 // only support grid type now
 class Cloth {
- public:
+public:
   Cloth(const vk::raii::Device& device, VmaAllocator allocator,
         const vk::raii::Queue& transferQueue,
         const uint32_t transferQueueFamilyIndex,
@@ -268,7 +268,7 @@ class Cloth {
   }
   const glm::mat4 getInitialTransform() { return initialTransform; }
 
- private:
+private:
   void createParticleStorageBuffers(
       const std::vector<ParticleCalculate>& particlesCalculate);
   void createParticleDescriptorSets();
@@ -339,7 +339,7 @@ struct ModelInstance {
 };
 
 class VgeExample : public VgeBase {
- public:
+public:
   VgeExample();
   ~VgeExample();
   virtual void initVulkan();
@@ -472,6 +472,8 @@ class VgeExample : public VgeBase {
 
     ComputePushConstantsData pc;
     bool computeRayDistance = true;
+    vk::raii::Fence rayDistanceFence = nullptr;  // set while waiting for it
+    uint32_t rayDistanceSlot = 0;
     std::vector<uint32_t> clothModelsNumTris;
 
   } compute;

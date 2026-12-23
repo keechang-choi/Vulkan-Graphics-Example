@@ -45,6 +45,11 @@ public:
   // view update
   // render, camera update, UI update,
   void renderLoop();
+  // The parts of renderLoop(), for the browser, which calls every frame itself.
+  void beginRenderLoop();
+  // false: the example ends or restarts
+  bool renderFrame();
+  void endRenderLoop();
 
   virtual void windowResized();
   virtual void viewChanged();
@@ -82,14 +87,15 @@ public:
   bool paused = false;
   vgeu::VgeuCamera camera;
   vgeu::KeyBoardMovementController cameraController{};
-  // Viewer pose the camera is rebuilt from every frame; set it together with the
-  // camera to move the view after start-up.
+  // Viewer pose the camera is rebuilt from every frame; set it together with
+  // the camera to move the view after start-up.
   vgeu::TransformComponent viewerTransform{};
   bool restart = false;
   vgeu::MouseData mouseData;
 
   struct Settings {
-#ifdef NDEBUG
+// WebGPU always validates.
+#if defined(NDEBUG) || defined(__EMSCRIPTEN__)
     bool validation = false;
 #else
     bool validation = true;
@@ -155,39 +161,12 @@ private:
   uint32_t destWidth;
   uint32_t destHeight;
   uint32_t submittedFrames = 0;
+  // Reported average: without the slower first frames and without the last one,
+  // which may write the screenshot.
+  uint32_t warmUpFrames = 0;
+  std::chrono::time_point<std::chrono::high_resolution_clock> measureStart,
+      measureEnd;
 };
 }  // namespace vge
 
-#define VULKAN_EXAMPLE_MAIN()                   \
-  int main(int argc, char** argv) {             \
-    try {                                       \
-      std::optional<vge::Options> opts;         \
-      while (1) {                               \
-        vge::VgeExample vgeExample{};           \
-        CLI::App app;                           \
-        vgeExample.setupCommandLineParser(app); \
-        if (argc == 2) /* for vscode launch */  \
-          try {                                 \
-            app.parse(std::string(argv[1]));    \
-          } catch (const CLI::ParseError& e) {  \
-            return app.exit(e);                 \
-          }                                     \
-        else                                    \
-          CLI11_PARSE(app, argc, argv);         \
-        vgeExample.setOptions(opts);            \
-        vgeExample.initVulkan();                \
-        vgeExample.prepare();                   \
-        vgeExample.renderLoop();                \
-        if (vgeExample.restart)                 \
-          opts = vgeExample.opts;               \
-        else                                    \
-          break;                                \
-      }                                         \
-    } catch (const std::exception& e) {         \
-      std::cerr << e.what() << std::endl;       \
-      return EXIT_FAILURE;                      \
-    }                                           \
-    /* 2: ran, but with validation errors */    \
-    return vgeu::getValidationErrorCount() ? 2 \
-                                           : 0; \
-  }
+#include "vge_main.hpp"

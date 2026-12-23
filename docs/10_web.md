@@ -1,0 +1,127 @@
+# Web build (WebAssembly + WebGPU)
+
+All examples also run in a browser, from the same C++ and GLSL sources.
+
+```
+.\scripts\setup_web.ps1          # once: Emscripten 7.0.5 and Tint, about 2 GB
+.\dev web triangle               # build (Release), serve on localhost:8092, open
+.\dev web particle --preset ship # arguments work as on the desktop
+```
+
+Without `dev.ps1`:
+
+```
+cmake --preset web
+cmake --build --preset web-release
+python scripts/serve_web.py build/web/bin/Release
+```
+
+A browser with WebGPU is needed, and `https://` or `localhost`: on a plain
+`http://` address `navigator.gpu` does not exist.
+
+`setup_web.ps1` writes the tool locations to `cmake/WebTools.local.cmake`. The
+variables `VGE_EMSDK` and `VGE_TINT_DIR` do the same.
+
+## How it works
+
+| Part | Desktop | Web |
+| --- | --- | --- |
+| Vulkan functions | the driver | [src/webgpu/vk_webgpu.cpp](../src/webgpu/vk_webgpu.cpp), on top of `webgpu.h` |
+| Shaders | GLSL → SPIR-V | GLSL → SPIR-V → WGSL ([scripts/glsl_to_wgsl.py](../scripts/glsl_to_wgsl.py)) |
+| Window, input | GLFW | GLFW of Emscripten |
+| Assets | files | packed into `<example>.data` |
+| Start | `main()` | [web/vge.js](../web/vge.js) gets the WebGPU device, then calls `main()` |
+
+`vk_webgpu.cpp` implements the part of Vulkan that the examples use, and stops
+with a message for anything else. It is not a general Vulkan implementation.
+
+Command buffers are recorded as lists of functions and replayed at
+`vkQueueSubmit`. Memory visible to the host lives in the WebAssembly heap and is
+uploaded at that moment.
+
+### Numbers shared with the shader script
+
+WebGPU has no combined image samplers, no push constants of this size and only 4
+bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
+
+- binding `b` → `2b`, its sampler → `2b + 1`
+- descriptor sets `2n` and `2n + 1` → bind group `n`, the second one from binding 400
+- binding 900 of group 0: viewport size, for points
+- binding 902 of group 0: push constants, as a uniform buffer with dynamic offsets
+
+`VGE_WEB` is defined while shaders are compiled for the web.
+
+### What WebGPU does not have
+
+| Vulkan | Here |
+| --- | --- |
+| points with a size | a quad per point |
+| geometry shader (normals of cloth) | the vertex shader, drawn twice per vertex |
+| wireframe | an index buffer of lines |
+| atomic operations on images | storage buffers |
+| atomic float addition | a compare and swap loop |
+| 16-bit UNORM textures | 16-bit float |
+| linear filtering of depth | four `texelFetch` |
+| blits, clears | render passes |
+| waiting for the GPU | not possible, see below |
+
+## Differences from the desktop
+
+- Lines are always 1 pixel wide. Most visible in the trails of `particle`.
+- Data read back from the GPU arrives a few frames later. `vkGetFenceStatus` is
+  `VK_NOT_READY` until then, so code must poll a fence, not wait for one.
+- There are no GPU timestamps and no validation layer. WebGPU's own errors are
+  shown on the page and in the console.
+- The frame rate is limited by the display.
+
+## Checking a change
+
+```
+node scripts/web_shot.mjs cloth out.png -- --frames 120 --fixed-dt 0.0166667 --no-ui
+```
+
+runs the Debug build in a headless Chrome or Edge, saves the page and fails on any
+error (`--config Release` for the other one). Node 22 or newer; emsdk contains
+one. The same arguments with `--headless --screenshot` give the desktop image to
+compare with.
+
+## Adding an example
+
+1. List its files from `assets/` as `VGE_ASSETS_<example>` in
+   [cmake/Web.cmake](../cmake/Web.cmake), and shared shader directories as
+   `VGE_SHADERS_<example>`.
+2. Build and run it. `not supported: ...` names what `vk_webgpu.cpp` still lacks.
+
+## Embedding in another page
+
+Copy `<example>.js`, `.wasm`, `.data` (if there is one) and `vge.js`:
+
+```html
+<canvas id="canvas" tabindex="0"></canvas>
+<script type="module">
+  import { start } from "./vge.js";
+  await start("triangle", {
+    canvas: document.getElementById("canvas"),
+    args: ["--width", "1280", "--height", "720"],
+  });
+</script>
+```
+
+`--width` and `--height` are the size of the canvas. Do not scale it with CSS, the
+mouse position would no longer match. One example per page: use an `<iframe>` for several, which also ends the old one.
+
+## Why not Slang
+
+Slang could replace GLSL as the source language, and was tried on the 96 existing
+shaders without changes:
+
+| Route | Translated |
+| --- | --- |
+| GLSL → SPIR-V (glslang) → WGSL (Tint) | 81 |
+| GLSL → SPIR-V (Slang) → WGSL (Tint) | 67 |
+| GLSL → WGSL (Slang) | 50 |
+
+Its WGSL cannot use specialization constants for array sizes or work group sizes,
+which the compute shaders need. With the changes in `glsl_to_wgsl.py` the first
+route handles every shader the web build uses. SPIR-V from Slang could enter
+the same route later, so new shaders may still be written in it.

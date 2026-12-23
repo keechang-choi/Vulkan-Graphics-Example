@@ -9,17 +9,19 @@
   .\dev run cloth -Config Release
   .\dev shot pbr --frames 120          # render without a window to screenshots/pbr.png
   .\dev shot particle --preset ship --frames 900  # screenshots/particle_ship.png
+  .\dev web cloth                      # build for the browser and open it, see docs/10_web.md
+  .\dev web particle --preset ship
   .\dev list                           # examples and presets
   .\dev clean -Toolchain msvc             # delete build/msvc
 
   Set $env:VGE_TOOLCHAIN to change the default toolchain (a configure preset name).
 #>
 param(
-    [Parameter(Position = 0)] [ValidateSet('build', 'run', 'shot', 'list', 'clean', 'help')]
+    [Parameter(Position = 0)] [ValidateSet('build', 'run', 'shot', 'web', 'list', 'clean', 'help')]
     [string] $Command = 'help',
     [Parameter(Position = 1)] [string] $Example,
     [string] $Toolchain = ($env:VGE_TOOLCHAIN ? $env:VGE_TOOLCHAIN : 'clang-windows'),
-    [ValidateSet('Debug', 'Release')] [string] $Config = 'Debug',
+    [ValidateSet('Debug', 'Release')] [string] $Config = ($Command -eq 'web' ? 'Release' : 'Debug'),
     [Parameter(ValueFromRemainingArguments)] [string[]] $ExampleArgs = @()
 )
 
@@ -68,6 +70,14 @@ try {
             if ($LASTEXITCODE -eq 2) { Write-Warning 'Validation errors, see above' }
             elseif ($LASTEXITCODE -eq 0) { "Saved $png" }
             exit $LASTEXITCODE
+        }
+        'web' {
+            if (-not $Example) { throw "Usage: .\dev web <example>. Available: $($examples -join ', ')" }
+            $Toolchain = 'web'
+            Invoke-Build
+            $query = "example=$Example&args=$([uri]::EscapeDataString($ExampleArgs -join ' '))"
+            Start-Process "http://localhost:8092/index.html?$query"
+            & python scripts/serve_web.py "build/web/bin/$Config" 8092
         }
         'list' {
             "Examples: $($examples -join ', ')"

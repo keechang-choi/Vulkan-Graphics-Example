@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>Vulkan-Graphics-Example</title>
+  <style>
+    body { margin: 0; background: #181818; color: #ddd; font: 14px system-ui; }
+    canvas { display: block; }
+    pre { margin: 8px; color: #f88; white-space: pre-wrap; }
+    pre:empty { display: none; }
+  </style>
+  <!-- index.html?example=triangle&args=--width 800 --height 600
+       Fills the page without a size. Do not scale the canvas with CSS, the
+       mouse position would be wrong. -->
+  <canvas id="canvas" tabindex="0"></canvas>
+  <pre id="errors"></pre>
+  <script type="module">
+    import { start } from "./vge.js";
+    const query = new URLSearchParams(location.search);
+    const errors = document.getElementById("errors");
+    const error = (message) => {
+      errors.textContent += message + "\n";
+      console.error(message);
+    };
+    const args = (query.get("args") ?? "").split(" ").filter(Boolean);
+    if (!args.includes("--width")) {
+      args.push("--width", innerWidth, "--height", innerHeight);
+    }
+    try {
+      window.vge = await start(query.get("example") ?? "triangle", {
+        canvas: document.getElementById("canvas"),
+        args: args.map(String),
+        error,
+      });
+    } catch (e) {
+      error(String(e));
+    }
+  </script>
+</html>

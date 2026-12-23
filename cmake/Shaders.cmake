@@ -31,4 +31,7 @@ foreach(GLSL IN LISTS GLSL_FILES)
   list(APPEND SPIRV_FILES "${SPIRV}")
 endforeach()
 
-add_custom_target(Shaders ALL DEPENDS ${SPIRV_FILES})
+# The web build translates the sources itself (Web.cmake).
+if(NOT EMSCRIPTEN)
+  add_custom_target(Shaders ALL DEPENDS ${SPIRV_FILES})
+endif()

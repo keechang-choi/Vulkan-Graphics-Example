@@ -1,0 +1,60 @@
+// Starts an example in a canvas.
+//
+//   import { start } from "./vge.js";
+//   await start("triangle", { canvas, args: ["--width", "800"], log: console.log });
+//
+// `args` are the command line arguments of the desktop version.
+
+// Used by some examples, optional in WebGPU.
+const FEATURES = [
+  "float32-filterable",
+  "float32-blendable",
+  "bgra8unorm-storage",
+  "clip-distances",
+];
+
+async function requestDevice() {
+  if (!window.isSecureContext) {
+    throw new Error("WebGPU needs https:// (or localhost)");
+  }
+  if (!navigator.gpu) throw new Error("This browser has no WebGPU");
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("No WebGPU adapter found");
+  // The defaults are small, take what the GPU has.
+  const requiredLimits = {};
+  for (const name in adapter.limits) {
+    const value = adapter.limits[name];
+    if (typeof value === "number") requiredLimits[name] = value;
+  }
+  return adapter.requestDevice({
+    requiredFeatures: FEATURES.filter((f) => adapter.features.has(f)),
+    requiredLimits,
+  });
+}
+
+/** Resolves when the example runs. The result has the number of errors so far. */
+export async function start(
+  example,
+  { canvas, args = [], log = console.log, error = console.error, base = "." }
+) {
+  const device = await requestDevice();
+  const state = { errors: 0, device };
+  const report = (message) => {
+    state.errors++;
+    error(message);
+  };
+  device.addEventListener("uncapturederror", (e) => report(e.error.message));
+  device.lost.then((info) => report(`WebGPU device lost: ${info.message}`));
+
+  const url = new URL(`${base}/${example}.js`, import.meta.url);
+  const { default: create } = await import(url);
+  const program = await create({
+    canvas,
+    preinitializedWebGPUDevice: device,
+    print: log,
+    printErr: report,
+    onAbort: (reason) => report(`Aborted: ${reason}`),
+  });
+  program.callMain(args);
+  return state;
+}

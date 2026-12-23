@@ -40,9 +40,26 @@ layout(set = 0, binding = 6) uniform UBO {
   vec3 dirLightColor;
   float _pad2;
   int useIBL;
-  int _pad3[3];
 }
 ubo;
+
+#ifdef VGE_WEB
+// WebGPU has no filtering of depth textures.
+float readDepth(vec2 uv) {
+  ivec2 size = textureSize(samplerDepth, 0);
+  vec2 p = uv * vec2(size) - 0.5;
+  ivec2 base = ivec2(floor(p));
+  vec2 f = fract(p);
+  float d[4];
+  for (int i = 0; i < 4; i++) {
+    ivec2 texel = clamp(base + ivec2(i & 1, i >> 1), ivec2(0), size - 1);
+    d[i] = texelFetch(samplerDepth, texel, 0).r;
+  }
+  return mix(mix(d[0], d[1], f.x), mix(d[2], d[3], f.x), f.y);
+}
+#else
+float readDepth(vec2 uv) { return texture(samplerDepth, uv).r; }
+#endif
 
 // Normal Distribution: Trowbridge-Reitz GGX
 float DistributionGGX(vec3 N, vec3 H, float roughness) {
@@ -95,7 +112,7 @@ vec3 PBR(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughness,
 
 void main() {
   // Write G-buffer depth so the skybox (depth=1.0) only renders in background.
-  float gDepth = texture(samplerDepth, inUV).r;
+  float gDepth = readDepth(inUV);
   gl_FragDepth = gDepth;
 
   // Background pixels have no geometry — skip PBR, skybox will cover them.
@@ -145,7 +162,7 @@ void main() {
         outFragColor.rgb = emissive;
         break;
       case 9: {
-        float depth = texture(samplerDepth, inUV).r;
+        float depth = readDepth(inUV);
         float sd = depth * 2.0 - 1.0;
         float ld = (2.0 * ubo.nearPlane * ubo.farPlane) /
                    (ubo.farPlane + ubo.nearPlane -

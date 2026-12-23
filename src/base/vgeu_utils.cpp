@@ -4,6 +4,10 @@
 #include <GLFW/glfw3.h>
 #include <stb_image_write.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
 // std
 #include <algorithm>
 #include <atomic>
@@ -869,5 +873,22 @@ void addComputeToComputeBarriers(
                             vk::DependencyFlags{}, nullptr, bufferBarriers,
                             nullptr);
 }
+
+#ifdef __EMSCRIPTEN__
+// clang-format off
+EM_JS(void, downloadFile, (const char* file), {
+  const path = UTF8ToString(file);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([FS.readFile(path)]));
+  link.download = path.split("/").pop();
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  FS.unlink(path);
+});
+// clang-format on
+void offerDownload(const std::string& path) { downloadFile(path.c_str()); }
+#else
+void offerDownload(const std::string&) {}
+#endif
 
 }  // namespace vgeu

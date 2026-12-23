@@ -495,7 +495,9 @@ void VgeExample::createComputeDescriptorSetLayout() {
   setLayouts.push_back(*modelInstances[0].model->descriptorSetLayoutVertex);
 
   // set 2 dynamic ubo
-  { setLayouts.push_back(*common.dynamicUboDescriptorSetLayout); }
+  {
+    setLayouts.push_back(*common.dynamicUboDescriptorSetLayout);
+  }
 
   // set 3 skin ssbo
   {
@@ -2190,12 +2192,17 @@ void VgeExample::updateComputeUbo() {
     if (compute.ubo.clickData.w == 1.0f) {
       if (compute.computeRayDistance) {
         compute.computeRayDistance = false;
+        compute.rayDistanceSlot = currentFrameIndex;
+        compute.rayDistanceFence =
+            vk::raii::Fence(device, vk::FenceCreateInfo());
+        // Nothing to drag until the result is there.
+        compute.ubo.dragParticleIdx.x = -1;
 
         std::memcpy(compute.uniformBuffers[currentFrameIndex]->getMappedData(),
                     &compute.ubo, sizeof(compute.ubo));
 
         vgeu::oneTimeSubmit(
-            device, compute.cmdPool, compute.queue,
+            device, compute.cmdPool, compute.queue, *compute.rayDistanceFence,
             [&](const vk::raii::CommandBuffer& cmdBuffer) {
               cmdBuffer.bindPipeline(
                   vk::PipelineBindPoint::eCompute,
@@ -2253,7 +2260,12 @@ void VgeExample::updateComputeUbo() {
                                    1, 1);
               }
             });
-
+      }
+    }
+    if (*compute.rayDistanceFence) {
+      if (compute.rayDistanceFence.getStatus() == vk::Result::eSuccess) {
+        compute.rayDistanceFence = nullptr;
+        const uint32_t slot = compute.rayDistanceSlot;
         std::vector<std::vector<float>> clothModelsTriangleDistance;
         clothModelsTriangleDistance.resize(compute.clothModelsNumTris.size());
         int32_t minClothIdx = -1;
@@ -2264,11 +2276,10 @@ void VgeExample::updateComputeUbo() {
           clothModelsTriangleDistance[i].resize(compute.clothModelsNumTris[i]);
           // TODO: use one staging mapped buffer and transfer after the
           // calculation
-          std::memcpy(clothModelsTriangleDistance[i].data(),
-                      compute.raycastingTriangleBuffers[currentFrameIndex][i]
-                          ->getMappedData(),
-                      compute.raycastingTriangleBuffers[currentFrameIndex][i]
-                          ->getBufferSize());
+          std::memcpy(
+              clothModelsTriangleDistance[i].data(),
+              compute.raycastingTriangleBuffers[slot][i]->getMappedData(),
+              compute.raycastingTriangleBuffers[slot][i]->getBufferSize());
           for (uint32_t j = 0; j < clothModelsTriangleDistance[i].size(); j++) {
             // noHit
             if (clothModelsTriangleDistance[i][j] == -1) {
