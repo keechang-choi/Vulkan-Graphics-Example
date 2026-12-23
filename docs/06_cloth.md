@@ -65,6 +65,8 @@ struct DistConstraint {
 | `kUpdateNormals` | 법선 재계산 |
 | `kRaycastingTriangleDistance` | 마우스 드래그용 레이캐스트 |
 
+한 서브스텝의 순서는 적분 → 거리 제약 → 충돌(여우, 바닥) → 속도 갱신이다. PBD는 마지막에 푼 제약을 가장 정확히 지키므로, 어기면 가장 눈에 띄는 충돌을 마지막에 둔다.
+
 ## 셰이더
 
 | 파일 | 역할 |
@@ -81,7 +83,7 @@ struct DistConstraint {
 
 | 옵션 | 설명 |
 |------|------|
-| `numSubsteps` | 서브스텝 수 |
+| `numSubsteps` | 한 프레임을 나눠 푸는 횟수 (`--substeps`, 기본 2). 늘리면 천이 덜 늘어남 |
 | `gravity` | 중력 |
 | `stiffness` | 제약 강성 |
 | `alpha` | XPBD compliance |

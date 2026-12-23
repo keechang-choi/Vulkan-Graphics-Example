@@ -666,13 +666,6 @@ void VgeExample::createComputePipelines() {
       desiredSharedDataSize,
       static_cast<uint32_t>(maxComputeSharedMemorySize / sizeof(glm::vec4)));
 
-  collisionWorkGroupSize = std::min(
-      desiredCollisionWorkGroupSize,
-      physicalDevice.getProperties().limits.maxComputeWorkGroupSize[2]);
-  // NOTE x*y*1 <= 1024 (maxComputeWorkGroupInvocations)
-  assert(sharedDataSize * collisionWorkGroupSize <=
-         physicalDevice.getProperties().limits.maxComputeWorkGroupInvocations);
-
   SpecializationData specializationData{};
   specializationData.sharedDataSize = sharedDataSize;
   specializationData.computeType = 0u;
@@ -730,17 +723,6 @@ void VgeExample::createComputePipelines() {
          i++) {
       // compute cloth
       specializationData.computeType = i;
-      switch (static_cast<ComputeType>(i)) {
-        case ComputeType::kSolveCollision:
-          specializationData.localSizeX = sharedDataSize;
-          specializationData.localSizeY = collisionWorkGroupSize;
-          specializationData.localSizeZ = 1u;
-          break;
-        default:
-          specializationData.localSizeX = sharedDataSize;
-          specializationData.localSizeY = 1;
-          specializationData.localSizeZ = 1;
-      }
       vk::SpecializationInfo specializationInfo(
           specializationMapEntries,
           vk::ArrayProxyNoTemporaries<const SpecializationData>(
@@ -1860,6 +1842,7 @@ void VgeExample::buildComputeCommandBuffers() {
             nullptr);
         //
         compute.pc.clothModelIdx = clothModelIdx++;
+        compute.pc.substep = substep;
         compute.cmdBuffers[currentFrameIndex]
             .pushConstants<ComputePushConstantsData>(
                 *compute.pipelineLayout, vk::ShaderStageFlagBits::eCompute, 0,
@@ -1880,60 +1863,6 @@ void VgeExample::buildComputeCommandBuffers() {
     vgeu::addComputeToComputeBarriers(
         compute.cmdBuffers[currentFrameIndex],
         compute.calculateBufferPtrs[currentFrameIndex]);
-    // solve collision
-    {
-      // compute ubo
-      compute.cmdBuffers[currentFrameIndex].bindDescriptorSets(
-          vk::PipelineBindPoint::eCompute, *compute.pipelineLayout, 0 /*set*/,
-          *compute.descriptorSets[currentFrameIndex], nullptr);
-
-      compute.cmdBuffers[currentFrameIndex].bindPipeline(
-          vk::PipelineBindPoint::eCompute,
-          *compute.pipelines.pipelinesCloth[static_cast<uint32_t>(
-              ComputeType::kSolveCollision)]);
-
-      std::vector<size_t> collisionInstanceIndices{
-          findInstances("fox2")[0],
-      };
-      for (auto collisionInstanceIdx : collisionInstanceIndices) {
-        // uint32_t collisionInstanceIdx = findInstances("fox2")[0];
-        // bind SSBO for skin matrix and animated vertices
-        compute.cmdBuffers[currentFrameIndex].bindDescriptorSets(
-            vk::PipelineBindPoint::eCompute, *compute.pipelineLayout, 3 /*set*/,
-            *compute
-                 .skinDescriptorSets[currentFrameIndex][collisionInstanceIdx],
-            nullptr);
-        const auto& collisionModelInstance =
-            modelInstances[collisionInstanceIdx];
-
-        for (auto instanceIdx = 0; instanceIdx < modelInstances.size();
-             instanceIdx++) {
-          const auto& modelInstance = modelInstances[instanceIdx];
-          if (!modelInstance.clothModel) {
-            continue;
-          }
-          compute.cmdBuffers[currentFrameIndex].bindDescriptorSets(
-              vk::PipelineBindPoint::eCompute, *compute.pipelineLayout,
-              4 /*set*/,
-              modelInstance.clothModel->getParticleDescriptorSet(
-                  currentFrameIndex),
-              nullptr);
-          // NOTE: add model face center as collision point
-          // +collisionModelInstance.model->getIndexCount() / 3
-          compute.cmdBuffers[currentFrameIndex].dispatch(
-              modelInstance.clothModel->getNumParticles() / sharedDataSize + 1,
-              (collisionModelInstance.model->getVertexCount()) /
-                      collisionWorkGroupSize +
-                  1,
-              1);
-        }
-        // compute execution memory barrier
-        vgeu::addComputeToComputeBarriers(
-            compute.cmdBuffers[currentFrameIndex],
-            compute.calculateBufferPtrs[currentFrameIndex]);
-      }
-    }
-
     // solve distance constraints
     {
       // compute ubo
@@ -2000,6 +1929,51 @@ void VgeExample::buildComputeCommandBuffers() {
                     currentFrameIndex)});
           }
         }
+      }
+    }
+    // solve collision, after the constraints that could undo it
+    {
+      // compute ubo
+      compute.cmdBuffers[currentFrameIndex].bindDescriptorSets(
+          vk::PipelineBindPoint::eCompute, *compute.pipelineLayout, 0 /*set*/,
+          *compute.descriptorSets[currentFrameIndex], nullptr);
+
+      compute.cmdBuffers[currentFrameIndex].bindPipeline(
+          vk::PipelineBindPoint::eCompute,
+          *compute.pipelines.pipelinesCloth[static_cast<uint32_t>(
+              ComputeType::kSolveCollision)]);
+
+      std::vector<size_t> collisionInstanceIndices{
+          findInstances("fox2")[0],
+      };
+      for (auto collisionInstanceIdx : collisionInstanceIndices) {
+        // uint32_t collisionInstanceIdx = findInstances("fox2")[0];
+        // bind SSBO for skin matrix and animated vertices
+        compute.cmdBuffers[currentFrameIndex].bindDescriptorSets(
+            vk::PipelineBindPoint::eCompute, *compute.pipelineLayout, 3 /*set*/,
+            *compute
+                 .skinDescriptorSets[currentFrameIndex][collisionInstanceIdx],
+            nullptr);
+        for (auto instanceIdx = 0; instanceIdx < modelInstances.size();
+             instanceIdx++) {
+          const auto& modelInstance = modelInstances[instanceIdx];
+          if (!modelInstance.clothModel) {
+            continue;
+          }
+          compute.cmdBuffers[currentFrameIndex].bindDescriptorSets(
+              vk::PipelineBindPoint::eCompute, *compute.pipelineLayout,
+              4 /*set*/,
+              modelInstance.clothModel->getParticleDescriptorSet(
+                  currentFrameIndex),
+              nullptr);
+          compute.cmdBuffers[currentFrameIndex].dispatch(
+              modelInstance.clothModel->getNumParticles() / sharedDataSize + 1,
+              1, 1);
+        }
+        // compute execution memory barrier
+        vgeu::addComputeToComputeBarriers(
+            compute.cmdBuffers[currentFrameIndex],
+            compute.calculateBufferPtrs[currentFrameIndex]);
       }
     }
     // update vel
@@ -2414,6 +2388,10 @@ const std::vector<size_t>& VgeExample::findInstances(const std::string& name) {
 void VgeExample::setupCommandLineParser(CLI::App& app) {
   VgeBase::setupCommandLineParser(app);
   app.add_option("--numParticles, --np", numParticles, "number of particles")
+      ->capture_default_str();
+  app.add_option("--substeps", opts.numSubsteps,
+                 "Simulation steps per frame, more make the cloth stiffer")
+      ->check(CLI::Range(1, 20))
       ->capture_default_str();
 }
 

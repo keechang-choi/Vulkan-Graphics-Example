@@ -63,6 +63,7 @@ struct DistConstraint{
 layout ( push_constant ) uniform PushConstants{
 	uvec2 constraintInfo;
 	int clothModelIdx;
+	uint substep;
 } pushConstants;
 
 layout (std140, set = 0, binding = 0) uniform ComputeUbo
@@ -212,9 +213,17 @@ void integrate(in uint xIdx){
 	}
 
 	float sdt = computeUbo.dt / float(computeUbo.numSubsteps);
-	calculateParticles[xIdx].prevPos = prevCalculateParticles[xIdx].pos;
-	calculateParticles[xIdx].vel = prevCalculateParticles[xIdx].vel + computeUbo.gravity * sdt;
-	calculateParticles[xIdx].pos = prevCalculateParticles[xIdx].pos + calculateParticles[xIdx].vel * sdt;
+	// The first substep continues from the last frame, the others from the one before.
+	vec4 pos = calculateParticles[xIdx].pos;
+	vec4 vel = calculateParticles[xIdx].vel;
+	if(pushConstants.substep == 0){
+		pos = prevCalculateParticles[xIdx].pos;
+		vel = prevCalculateParticles[xIdx].vel;
+	}
+	vel += computeUbo.gravity * sdt;
+	calculateParticles[xIdx].prevPos = pos;
+	calculateParticles[xIdx].vel = vel;
+	calculateParticles[xIdx].pos = pos + vel * sdt;
 	clearCorr(xIdx);
 	// zero normal before add
 	clearNormal(xIdx);
@@ -237,35 +246,38 @@ void integrate(in uint xIdx){
 			}
 		}
 	}
-
-	// floor collision
-	if(calculateParticles[xIdx].pos.y > -computeUbo.thickness){
-		vec3 p = calculateParticles[xIdx].pos.xyz * (1.0 - computeUbo.friction) + calculateParticles[xIdx].prevPos.xyz * computeUbo.friction;
-		calculateParticles[xIdx].pos.xyz = vec3(p.x, -computeUbo.thickness, p.z);
-	}
 }
 
-void solveCollision(in uint xIdx, in uint yIdx){
+vec3 applyFriction(in vec3 pos, in vec3 prevPos){
+	return mix(pos, prevPos, computeUbo.friction);
+}
+
+// Runs after the distance constraints: what is solved last holds exactly, and
+// cloth going through something is more visible than cloth that is a bit too long.
+void solveCollision(in uint xIdx){
 	if (xIdx >= calculateParticles.length()) {
-		return;	
-	}
-	// NOTE: for model face center
-	//  + indicesIn.length()/3
-	if(yIdx >= verticesOut.length()){
 		return;
 	}
+	vec3 pos = calculateParticles[xIdx].pos.xyz;
+	vec3 prevPos = calculateParticles[xIdx].prevPos.xyz;
 
-	if(yIdx < verticesOut.length()){
-		vec3 collisionPoint;
-		collisionPoint = verticesOut[yIdx].pos.xyz;
-		float d = distance(collisionPoint, calculateParticles[xIdx].pos.xyz);
-		if(d < computeUbo.radius + computeUbo.thickness){
-			vec3 p = calculateParticles[xIdx].pos.xyz * (1.0 - computeUbo.friction) + calculateParticles[xIdx].prevPos.xyz * computeUbo.friction;
-			vec3 r = normalize(p - collisionPoint);
-			calculateParticles[xIdx].pos.xyz = collisionPoint + r * (computeUbo.radius + computeUbo.thickness);
+	// a sphere at each vertex of the model
+	float minDistance = computeUbo.radius + computeUbo.thickness;
+	// Asking for the length in each iteration takes twice as long.
+	uint numVertices = verticesOut.length();
+	for(uint i=0;i<numVertices;i++){
+		vec3 center = verticesOut[i].pos.xyz;
+		if(distance(center, pos) < minDistance){
+			pos = center + normalize(applyFriction(pos, prevPos) - center) * minDistance;
 		}
 	}
-	// TODO: implement model collision 
+
+	// floor
+	if(pos.y > -computeUbo.thickness){
+		pos = applyFriction(pos, prevPos);
+		pos.y = -computeUbo.thickness;
+	}
+	calculateParticles[xIdx].pos.xyz = pos;
 }
 
 void calculateDistanceCorrection(in vec4 pos0, in vec4 pos1, in float l0, out vec3 corr0, out vec3 corr1){
@@ -475,8 +487,6 @@ void main()
 {
 	// Current SSBO index
 	uint xIdx = gl_GlobalInvocationID.x;
-	uint yIdx = gl_GlobalInvocationID.y;
-	uint zIdx = gl_GlobalInvocationID.z;
 
 	if(COMPUTE_TYPE == kInitializeParticles){
 		initializeParticles(xIdx);
@@ -485,7 +495,7 @@ void main()
 	}else if(COMPUTE_TYPE == kIntegrate){
 		integrate(xIdx);
 	}else if(COMPUTE_TYPE == kSolveCollision){
-		solveCollision(xIdx, yIdx);
+		solveCollision(xIdx);
 	}else if(COMPUTE_TYPE == kSolveDistanceConstraintsGauss){
 		solveDistanceConstraintsGauss(xIdx);
 	}else if(COMPUTE_TYPE == kSolveDistanceConstraintsJacobi){

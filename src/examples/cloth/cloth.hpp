@@ -45,6 +45,7 @@ struct ComputeUbo {
 struct ComputePushConstantsData {
   glm::uvec2 constraintInfo;
   int32_t clothModelIdx{-1};
+  uint32_t substep{0};
 };
 
 // NOTE: simple model for circle, quad, lines
@@ -173,7 +174,7 @@ struct Options {
   // save camera view. not configurable by panel
   glm::mat4 cameraView{1.f};
 
-  int32_t numSubsteps = 1;
+  int32_t numSubsteps = 2;
   float gravity = 10.f;
   float collisionRadius = 0.3f;
   float stiffness = 1.f;
@@ -520,8 +521,6 @@ public:
 
   uint32_t desiredSharedDataSize = 64u;
   uint32_t sharedDataSize;
-  uint32_t desiredCollisionWorkGroupSize = 16u;
-  uint32_t collisionWorkGroupSize;
 
   vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT atomicFloatFeatures;
 };

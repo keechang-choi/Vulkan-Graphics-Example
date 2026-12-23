@@ -143,7 +143,7 @@ mouse position would no longer match. One example per page: use an `<iframe>` fo
 slangc comes with recent Vulkan SDKs and with `setup_web.ps1`. CMake finds it through
 `VGE_SLANG_DIR` or the SDK ([cmake/Slang.cmake](../cmake/Slang.cmake)).
 
-Image and speed are the same (`cloth`: 0.33 ms on the desktop, 2.7 ms on the web,
+Image and speed are the same (`cloth`: 0.45 ms on the desktop, about 2.8 ms on the web,
 without a frame rate limit).
 
 What the Slang shaders have to do themselves:

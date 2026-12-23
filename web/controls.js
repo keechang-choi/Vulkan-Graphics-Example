@@ -10,7 +10,10 @@ const preset = (names) => names.map((name) => [name, `--preset ${name}`]);
 /** [name, arguments] for each example that has more than one scene. */
 export const SCENES = {
   triangle: [["GLSL shaders", ""], ["Slang shaders", "--shaders slang"]],
-  cloth: [["GLSL shaders", ""], ["Slang shaders", "--shaders slang"]],
+  cloth: [
+    ["GLSL shaders", ""], ["Slang shaders", "--shaders slang"],
+    ["stiffer (4 substeps)", "--substeps 4"],
+  ],
   particle: preset([
     "default", "orbit", "rosette", "euler-drift", "burst",
     "yin-yang", "apple", "fox", "fox-trail", "ship",
