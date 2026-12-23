@@ -411,6 +411,11 @@ void VgeBase::updateUIOverlay() {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
   ImGui::SetNextWindowPos(
       ImVec2(10 * uiOverlay->getScale(), 10 * uiOverlay->getScale()));
+#ifdef __EMSCRIPTEN__
+  // It would cover most of a phone, and the buttons of web/controls.js.
+  ImGui::SetNextWindowCollapsed(width < 700 || height < 600,
+                                ImGuiCond_FirstUseEver);
+#endif
   ImGui::Begin("Vulkan Example", nullptr,
                0 /*ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize |
                    ImGuiWindowFlags_NoMove*/);

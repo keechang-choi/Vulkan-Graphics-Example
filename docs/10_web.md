@@ -20,7 +20,8 @@ A browser with WebGPU is needed, and `https://` or `localhost`: on a plain
 `http://` address `navigator.gpu` does not exist.
 
 `setup_web.ps1` writes the tool locations to `cmake/WebTools.local.cmake`. The
-variables `VGE_EMSDK` and `VGE_TINT_DIR` do the same.
+variables `VGE_EMSDK`, `VGE_TINT_DIR` and `VGE_PYTHON` (with pillow and numpy) do
+the same.
 
 ## How it works
 
@@ -73,6 +74,11 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
 - There are no GPU timestamps and no validation layer. WebGPU's own errors are
   shown on the page and in the console.
 - The frame rate is limited by the display.
+- Textures have at most 1024 pixels and the environment map 2048
+  ([scripts/web_assets.py](../scripts/web_assets.py)). The files in `assets/` stay
+  as they are.
+- Optional features of WebGPU must not be required, many phones lack
+  `float32-filterable` for example. Test with `web_shot.mjs --features 0`.
 
 ## Checking a change
 
@@ -94,16 +100,23 @@ compare with.
 
 ## Embedding in another page
 
-Copy `<example>.js`, `.wasm`, `.data` (if there is one) and `vge.js`:
+Copy `<example>.js`, `.wasm`, `.data` (if there is one) and `vge.js`.
+[web/controls.js](../web/controls.js) adds buttons for the keys, for touch screens,
+and lists the scenes (presets) of each example:
 
 ```html
-<canvas id="canvas" tabindex="0"></canvas>
+<div style="position: relative; width: fit-content">
+  <canvas id="canvas" tabindex="0"></canvas>
+</div>
 <script type="module">
   import { start } from "./vge.js";
+  import { addControls } from "./controls.js";
+  const canvas = document.getElementById("canvas");
   await start("triangle", {
-    canvas: document.getElementById("canvas"),
+    canvas,
     args: ["--width", "1280", "--height", "720"],
   });
+  addControls("triangle", canvas);
 </script>
 ```
 

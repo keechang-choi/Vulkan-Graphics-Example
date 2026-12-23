@@ -5,17 +5,19 @@
   <title>Vulkan-Graphics-Example</title>
   <style>
     body { margin: 0; background: #181818; color: #ddd; font: 14px system-ui; }
-    canvas { display: block; }
+    #view { position: relative; width: fit-content; }
+    canvas { display: block; outline: none; }
     pre { margin: 8px; color: #f88; white-space: pre-wrap; }
     pre:empty { display: none; }
   </style>
-  <!-- index.html?example=triangle&args=--width 800 --height 600
+  <!-- index.html?example=triangle&args=--width 800 --height 600&controls=0&features=0
        Fills the page without a size. Do not scale the canvas with CSS, the
        mouse position would be wrong. -->
-  <canvas id="canvas" tabindex="0"></canvas>
+  <div id="view"><canvas id="canvas" tabindex="0"></canvas></div>
   <pre id="errors"></pre>
   <script type="module">
     import { start } from "./vge.js";
+    import { addControls } from "./controls.js";
     const query = new URLSearchParams(location.search);
     const errors = document.getElementById("errors");
     const error = (message) => {
@@ -27,11 +29,15 @@
       args.push("--width", innerWidth, "--height", innerHeight);
     }
     try {
-      window.vge = await start(query.get("example") ?? "triangle", {
-        canvas: document.getElementById("canvas"),
+      const example = query.get("example") ?? "triangle";
+      const canvas = document.getElementById("canvas");
+      window.vge = await start(example, {
+        canvas,
         args: args.map(String),
+        optionalFeatures: query.get("features") !== "0",
         error,
       });
+      if (query.get("controls") !== "0") addControls(example, canvas);
     } catch (e) {
       error(String(e));
     }

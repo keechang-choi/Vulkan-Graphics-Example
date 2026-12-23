@@ -47,9 +47,17 @@ if (-not (Test-Path "$tint/bin/$program")) {
     Remove-Item $archive
 }
 
+# For scripts/web_assets.py
+$venv = Join-Path $Directory 'python'
+if (-not (Test-Path $venv)) { python -m venv $venv }
+$python = Join-Path $venv ($IsWindows ? 'Scripts/python.exe' : 'bin/python')
+& $python -m pip install --quiet pillow numpy
+if ($LASTEXITCODE -ne 0) { throw 'Could not install pillow and numpy' }
+
 $cmake = { param($path) $path.Replace('\', '/') }
 @"
 set(VGE_EMSDK "$(& $cmake $emsdk)")
 set(VGE_TINT_DIR "$(& $cmake $tint)/bin")
+set(VGE_PYTHON "$(& $cmake $python)")
 "@ | Set-Content "$PSScriptRoot/../cmake/WebTools.local.cmake"
 "Done. Next: .\dev web triangle"

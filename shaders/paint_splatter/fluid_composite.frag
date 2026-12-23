@@ -21,6 +21,13 @@ layout(set = 0, binding = 4) uniform GlobalUbo {
 layout(set = 0, binding = 5) uniform sampler2D fluidThickness;  // rgb*t, t
 layout(set = 0, binding = 6) uniform sampler2D canvasTex;       // the painting
 
+// Always read at the centre of a pixel, and not every GPU can filter this format.
+float readDepth(vec2 uv) {
+  ivec2 size = textureSize(fluidDepthSmooth, 0);
+  return texelFetch(fluidDepthSmooth,
+                    clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).r;
+}
+
 // Reconstruct a view-space position from screen uv + stored eye-z.
 vec3 viewPos(vec2 uv, float eyeZ) {
   vec2 ndc = uv * 2.0 - 1.0;
@@ -42,8 +49,8 @@ float hwDepth(float eyeZ) {
 // discontinuity. A background (0.0) neighbour IS a silhouette edge, so it is
 // made unselectable. `off` is the +axis texel step.
 vec3 axisDiff(vec3 P, vec2 uv, vec2 off) {
-  float zp = texture(fluidDepthSmooth, uv + off).r;
-  float zm = texture(fluidDepthSmooth, uv - off).r;
+  float zp = readDepth(uv + off);
+  float zm = readDepth(uv - off);
   vec3 dp = viewPos(uv + off, zp) - P;  // forward, oriented +axis
   vec3 dm = P - viewPos(uv - off, zm);  // backward, oriented +axis
   float ap = (zp == 0.0) ? 1e20 : abs(dp.z);
@@ -80,7 +87,7 @@ vec3 sceneBehind(vec3 Pv, vec3 dirV) {
 }
 
 void main() {
-  float z = texture(fluidDepthSmooth, vUv).r;
+  float z = readDepth(vUv);
   if (z == 0.0) discard;  // background (no fluid)
 
   // Debug mode: show the (blurred) depth as grayscale, contrast-stretched.

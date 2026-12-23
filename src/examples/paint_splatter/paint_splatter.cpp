@@ -77,6 +77,14 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "speed at which paint leaves the spoid");
   app.add_option("--pause-at", pauseAt, "pause at this simulated time (s)");
   app.add_flag("--hide-ui", hideUi, "start without the UI panel");
+  app.add_option_function<std::string>(
+         "--control",
+         [this](const std::string& name) {
+           controlOverride = name == "keyboard" ? SpoidControlMode::Keyboard
+                                                : SpoidControlMode::Pendulum;
+         },
+         "what moves the spoids")
+      ->check(CLI::IsMember({"keyboard", "pendulum"}));
   app.add_option("--time-scale", timeScale, "simulation speed multiplier")
       ->check(CLI::Range(0.05f, 8.f));
   app.add_option_function<std::string>(
@@ -140,7 +148,7 @@ void VgeExample::prepare() {
     spoids.push_back(s);
   }
   arrangeSpoidsCircle();  // also seeds per-spoid offsetAngle0
-  setSpoidControlMode(spoidControlMode);
+  setSpoidControlMode(controlOverride.value_or(spoidControlMode));
 
   createVertexBuffer();
   createIndexBuffer();
@@ -410,9 +418,11 @@ void VgeExample::applyPreset(Preset preset) {
   if (filmDepthOverride) filmDepth = *filmDepthOverride;
   if (dropSpeedOverride)
     for (Spoid& s : spoids) s.emissionVelocity = *dropSpeedOverride;
+  const SpoidControlMode presetControl = control;
+  control = controlOverride.value_or(control);
   if (spoidControlMode != control) setSpoidControlMode(control);
   restartSimulation();
-  if (control == SpoidControlMode::Keyboard) spoids[0].pos = spoid.pos;
+  if (presetControl == SpoidControlMode::Keyboard) spoids[0].pos = spoid.pos;
   if (count == 1) spoids[0].color = soloColor;
   camera.setViewTarget(
       glm::vec3{0.f, -viewDistance * worldScale, -viewDistance * worldScale},

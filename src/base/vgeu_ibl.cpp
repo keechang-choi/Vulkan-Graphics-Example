@@ -6,8 +6,10 @@
 #include <stb_image.h>
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 
 // std
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -78,18 +80,24 @@ void IBLBaker::loadHdr(const std::string& path) {
   float* pixels = stbi_loadf(path.c_str(), &w, &h, &c, 4);
   assert(pixels && "Failed to load HDR file");
 
-  vk::DeviceSize size = static_cast<vk::DeviceSize>(w) * h * 4 * sizeof(float);
+  // Half floats: linear filtering of 32-bit ones is optional, phones do not
+  // have it. The file has 8 bits per channel and an exponent.
+  const size_t count = static_cast<size_t>(w) * h * 4;
+  const vk::DeviceSize size = count * sizeof(uint16_t);
 
   vgeu::VgeuBuffer staging(
       allocator_, size, 1, vk::BufferUsageFlagBits::eTransferSrc,
       VMA_MEMORY_USAGE_AUTO,
       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
           VMA_ALLOCATION_CREATE_MAPPED_BIT);
-  std::memcpy(staging.getMappedData(), pixels, size);
+  constexpr float kMaxHalf = 65504.f;
+  auto* halves = static_cast<uint16_t*>(staging.getMappedData());
+  for (size_t i = 0; i < count; i++)
+    halves[i] = glm::packHalf1x16(std::min(pixels[i], kMaxHalf));
   stbi_image_free(pixels);
 
   hdrTexture_ = std::make_unique<vgeu::VgeuImage>(
-      device_, allocator_, vk::Format::eR32G32B32A32Sfloat,
+      device_, allocator_, vk::Format::eR16G16B16A16Sfloat,
       vk::Extent2D{(uint32_t)w, (uint32_t)h}, vk::ImageTiling::eOptimal,
       vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
       vk::ImageLayout::eUndefined, VmaMemoryUsage::VMA_MEMORY_USAGE_AUTO,
@@ -105,12 +113,12 @@ void IBLBaker::loadHdr(const std::string& path) {
       device_, commandPool_, transferQueue_,
       [&](const vk::raii::CommandBuffer& cmd) {
         vgeu::setImageLayout(
-            cmd, hdrTexture_->getImage(), vk::Format::eR32G32B32A32Sfloat, 0, 1,
+            cmd, hdrTexture_->getImage(), vk::Format::eR16G16B16A16Sfloat, 0, 1,
             vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
         cmd.copyBufferToImage(staging.getBuffer(), hdrTexture_->getImage(),
                               vk::ImageLayout::eTransferDstOptimal, region);
         vgeu::setImageLayout(cmd, hdrTexture_->getImage(),
-                             vk::Format::eR32G32B32A32Sfloat, 0, 1,
+                             vk::Format::eR16G16B16A16Sfloat, 0, 1,
                              vk::ImageLayout::eTransferDstOptimal,
                              vk::ImageLayout::eShaderReadOnlyOptimal);
       });

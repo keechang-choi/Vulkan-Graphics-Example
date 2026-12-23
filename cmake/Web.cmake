@@ -11,6 +11,9 @@ endif()
 set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "${EM_ENV}")
 set_property(GLOBAL PROPERTY RULE_LAUNCH_LINK "${EM_ENV}")
 
+include("${CMAKE_CURRENT_LIST_DIR}/WebTools.local.cmake" OPTIONAL)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
 # The files in assets/ that each example loads.
 set(FOX models/fox-normal)
 set(APPLE models/apple)
@@ -30,17 +33,27 @@ set(VGE_ASSETS_pbr models/metal_plate ${HELMET} ${GOLD} ${HDR}
 set(VGE_ASSETS_soap_bubble ${HELMET} ${GOLD} ${SHIP} ${APPLE} ${HDR}
   models/fox
   models/sphere/smooth_sphere.gltf models/sphere/smooth_sphere.bin)
+
+# Smaller textures than on the desktop, see scripts/web_assets.py
+set(VGE_WEB_ASSETS_DIR "${PROJECT_BINARY_DIR}/assets")
+if(NOT VGE_PYTHON)
+  set(VGE_PYTHON "${Python3_EXECUTABLE}")
+endif()
+execute_process(COMMAND "${VGE_PYTHON}" -c "import PIL, numpy"
+  RESULT_VARIABLE NO_PILLOW OUTPUT_QUIET ERROR_QUIET)
+if(NO_PILLOW)
+  message(FATAL_ERROR "${VGE_PYTHON} lacks pillow or numpy. Run scripts/setup_web.ps1, or set VGE_PYTHON.")
+endif()
+
 # Directories in shaders/ apart from the example's own.
 set(VGE_SHADERS_pbr common)
 set(VGE_SHADERS_soap_bubble common)
 
-include("${CMAKE_CURRENT_LIST_DIR}/WebTools.local.cmake" OPTIONAL)
 find_program(VGE_TINT tint HINTS "$ENV{VGE_TINT_DIR}" "${VGE_TINT_DIR}"
   NO_CMAKE_FIND_ROOT_PATH)
 if(NOT VGE_TINT)
   message(FATAL_ERROR "tint, the WGSL compiler of Dawn, was not found. Run scripts/setup_web.ps1, or set VGE_TINT_DIR.")
 endif()
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(VGE_WGSL_DIR "${PROJECT_BINARY_DIR}/wgsl")
 set(TRANSLATE "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/glsl_to_wgsl.py")
@@ -92,6 +105,11 @@ add_custom_target(imgui_wgsl DEPENDS ${IMGUI_WGSL})
 vge_web_shaders(common COMMON_WGSL COMMON_EMBED)
 add_custom_target(common_wgsl DEPENDS ${COMMON_WGSL})
 
+set(VGE_WEB_PAGE "${PROJECT_SOURCE_DIR}/web/vge.js"
+  "${PROJECT_SOURCE_DIR}/web/controls.js" "${PROJECT_SOURCE_DIR}/web/index.html")
+
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS web_assets=1)
+
 function(vge_web_example EXAMPLE)
   vge_web_shaders(${EXAMPLE} FILES EMBED)
   add_custom_target(${EXAMPLE}_wgsl DEPENDS ${FILES})
@@ -106,14 +124,36 @@ function(vge_web_example EXAMPLE)
   # Small examples have everything in the .wasm, the others also load a .data
   # file (Emscripten cannot mix the two).
   set(PACK --embed-file)
+  set(SOURCES "")
   foreach(ASSET IN LISTS VGE_ASSETS_${EXAMPLE})
     set(PACK --preload-file)
-    list(APPEND EMBED "${PROJECT_SOURCE_DIR}/assets/${ASSET}@/assets/${ASSET}")
+    list(APPEND EMBED "${VGE_WEB_ASSETS_DIR}/${ASSET}@/assets/${ASSET}")
+    file(GLOB_RECURSE ASSET_FILES CONFIGURE_DEPENDS
+      "${PROJECT_SOURCE_DIR}/assets/${ASSET}"
+      "${PROJECT_SOURCE_DIR}/assets/${ASSET}/*")
+    list(APPEND SOURCES ${ASSET_FILES})
   endforeach()
+  set(ASSETS_DONE "")
+  if(SOURCES)
+    set(ASSETS_DONE "${VGE_WEB_ASSETS_DIR}/${EXAMPLE}.done")
+    # One after the other, the examples share files.
+    add_custom_command(OUTPUT "${ASSETS_DONE}"
+      COMMAND "${VGE_PYTHON}" "${PROJECT_SOURCE_DIR}/scripts/web_assets.py"
+        "${PROJECT_SOURCE_DIR}/assets" "${VGE_WEB_ASSETS_DIR}"
+        ${VGE_ASSETS_${EXAMPLE}}
+      COMMAND "${CMAKE_COMMAND}" -E touch "${ASSETS_DONE}"
+      DEPENDS ${SOURCES} "${PROJECT_SOURCE_DIR}/scripts/web_assets.py"
+      JOB_POOL web_assets
+      COMMENT "Shrinking the assets of ${EXAMPLE}"
+      VERBATIM)
+    add_custom_target(${EXAMPLE}_assets DEPENDS "${ASSETS_DONE}")
+    add_dependencies(${EXAMPLE} ${EXAMPLE}_assets)
+  endif()
   foreach(ENTRY IN LISTS EMBED)
     target_link_options(${EXAMPLE} PRIVATE "SHELL:${PACK} \"${ENTRY}\"")
   endforeach()
-  set_property(TARGET ${EXAMPLE} PROPERTY LINK_DEPENDS ${FILES} ${IMGUI_WGSL})
+  set_property(TARGET ${EXAMPLE} PROPERTY LINK_DEPENDS
+    ${FILES} ${IMGUI_WGSL} ${VGE_WEB_PAGE} ${ASSETS_DONE})
   target_link_options(${EXAMPLE} PRIVATE
     -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=web
     # web/vge.js calls main() with the arguments of the page
@@ -123,6 +163,6 @@ function(vge_web_example EXAMPLE)
   set_target_properties(${EXAMPLE} PROPERTIES SUFFIX .js)
   add_custom_command(TARGET ${EXAMPLE} POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "${PROJECT_SOURCE_DIR}/web/vge.js" "${PROJECT_SOURCE_DIR}/web/index.html"
+      ${VGE_WEB_PAGE}
       "$<TARGET_FILE_DIR:${EXAMPLE}>")
 endfunction()

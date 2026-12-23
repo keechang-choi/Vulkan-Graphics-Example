@@ -3,7 +3,10 @@
 //
 //   node scripts/web_shot.mjs <example> <out.png> [--config Release] [--wait ms]
 //        [--size 1280x720] [--url address] [-- arguments of the example]
-//        [--click x,y] [--drag x0,y0,x1,y1] [--hold key]   after half of the time
+//        [--controls 1]  with the buttons of the page
+//        [--features 0]  without optional features of WebGPU, like many phones
+//        [--click x,y] [--drag x0,y0,x1,y1] [--hold key]
+//        [--touch x,y]   after half of the time
 //
 // Needs Node 22 or newer. The browser gets an empty profile of its own.
 
@@ -18,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const argv = process.argv.slice(2);
 const split = argv.indexOf("--");
 const exampleArgs = split < 0 ? [] : argv.splice(split).slice(1);
-const options = { config: "Debug", wait: "2000", size: "1280x720", url: "" };
+const options = { config: "Debug", wait: "2000", size: "1280x720", url: "", controls: "0", features: "1" };
 const positional = [];
 while (argv.length) {
   const arg = argv.shift();
@@ -63,7 +66,7 @@ const args = ["--width", width, "--height", height, ...exampleArgs].join(" ");
 const page =
   options.url ||
   `http://localhost:${server.address().port}/index.html?` +
-    new URLSearchParams({ example, args });
+    new URLSearchParams({ example, args, controls: options.controls, features: options.features });
 
 const profile = mkdtempSync(join(tmpdir(), "vge-web-"));
 const chrome = spawn(browser, [
@@ -130,6 +133,7 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   });
+  if (options.touch) await send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await send("Page.navigate", { url: page });
   // web/index.html sets window.vge when the example runs.
   const started = Date.now();
@@ -181,6 +185,11 @@ try {
       await move("mouseMoved", x0 + ((x1 - x0) * i) / 20, y0 + ((y1 - y0) * i) / 20);
     }
     // The button stays down for the picture.
+  }
+  if (options.touch) {
+    // A finger that stays down
+    const [x, y] = options.touch.split(",").map(Number);
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
   }
   if (options.hold) {
     const key = options.hold;

@@ -792,6 +792,7 @@ private:
   // --- Phase 2: pendulum -----------------------------------------------------
   enum class SpoidControlMode { Keyboard, Pendulum };
   SpoidControlMode spoidControlMode = SpoidControlMode::Pendulum;
+  std::optional<SpoidControlMode> controlOverride;  // --control
   std::vector<PendulumChain> pendulumChains;  // owned here; controller mutates
   static constexpr uint32_t kMaxSpoids = 16;
   static constexpr uint32_t kMaxChainNodes = 32;  // pivot + up to 31 bobs

@@ -3,7 +3,8 @@
 //   import { start } from "./vge.js";
 //   await start("triangle", { canvas, args: ["--width", "800"], log: console.log });
 //
-// `args` are the command line arguments of the desktop version.
+// `args` are the command line arguments of the desktop version. Without
+// `optionalFeatures` the GPU can do as little as that of many phones.
 
 // Used by some examples, optional in WebGPU.
 const FEATURES = [
@@ -13,7 +14,7 @@ const FEATURES = [
   "clip-distances",
 ];
 
-async function requestDevice() {
+async function requestDevice(optional) {
   if (!window.isSecureContext) {
     throw new Error("WebGPU needs https:// (or localhost)");
   }
@@ -27,7 +28,7 @@ async function requestDevice() {
     if (typeof value === "number") requiredLimits[name] = value;
   }
   return adapter.requestDevice({
-    requiredFeatures: FEATURES.filter((f) => adapter.features.has(f)),
+    requiredFeatures: optional ? FEATURES.filter((f) => adapter.features.has(f)) : [],
     requiredLimits,
   });
 }
@@ -35,9 +36,9 @@ async function requestDevice() {
 /** Resolves when the example runs. The result has the number of errors so far. */
 export async function start(
   example,
-  { canvas, args = [], log = console.log, error = console.error, base = "." }
+  { canvas, args = [], log = console.log, error = console.error, base = ".", optionalFeatures = true }
 ) {
-  const device = await requestDevice();
+  const device = await requestDevice(optionalFeatures);
   const state = { errors: 0, device };
   const report = (message) => {
     state.errors++;
