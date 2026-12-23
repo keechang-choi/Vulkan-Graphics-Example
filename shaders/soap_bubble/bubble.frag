@@ -223,7 +223,7 @@ void main() {
   // Spectral integration: accumulate XYZ for both R(lambda) and T(lambda)=1-R.
   vec3 XYZ_R = vec3(0.0);
   vec3 XYZ_T = vec3(0.0);
-  float yWeight = 0.0;
+  vec3 XYZ_white = vec3(0.0);
   int N_samples = clamp(params.spectralSamples, 4, 64);
   for (int i = 0; i < N_samples; ++i) {
     float lambda =
@@ -235,11 +235,13 @@ void main() {
     vec3 cmf = wymanCMF(lambda);
     XYZ_R += R * cmf;
     XYZ_T += (1.0 - R) * cmf;
-    yWeight += cmf.y;
+    XYZ_white += cmf;
   }
-  float invY = 1.0 / max(yWeight, 1e-6);
-  vec3 rgbR = xyzToSrgb(XYZ_R * invY);
-  vec3 rgbT = xyzToSrgb(XYZ_T * invY);
+  // A film that lets all light through must be white. The same energy at every
+  // wavelength is not D65, xyzToSrgb() makes it pink: (1.20, 0.95, 0.91).
+  vec3 white = xyzToSrgb(XYZ_white);
+  vec3 rgbR = xyzToSrgb(XYZ_R) / white;
+  vec3 rgbT = xyzToSrgb(XYZ_T) / white;
 
   vec3 R_dir = reflect(-V, N);
   vec3 T_dir = refract(-V, N, params.n1 / params.n2);
