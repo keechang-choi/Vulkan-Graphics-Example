@@ -72,7 +72,9 @@ On Windows, [dev.ps1](dev.ps1) (PowerShell 7) shortens these commands:
 .\dev clean                    # delete the build directory of a preset
 ```
 Set `VGE_TOOLCHAIN` to change the default preset. Shaders are compiled to
-`build/<preset>/shaders` as part of the build.
+`build/<preset>/shaders` as part of the build. `triangle` and `cloth` also have them
+in [Slang](docs/10_web.md#slang-shaders-to-compare): `--shaders slang`, if CMake found
+`slangc`.
 
 ## 4. Run without a window
 

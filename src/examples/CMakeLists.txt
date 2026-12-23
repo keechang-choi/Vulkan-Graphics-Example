@@ -1,3 +1,6 @@
+# Here, because its rules only work for targets of the same directory.
+include(Slang)
+
 # Every subdirectory <name>/ containing <name>.cpp is built as executable <name>.
 file(GLOB CHILDREN CONFIGURE_DEPENDS
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/*")

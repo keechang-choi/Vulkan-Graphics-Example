@@ -67,14 +67,14 @@ void main()
 	// NOTE: external animation not included, but can be used for future simulations
 	mat4 transform = modelUbo.modelMatrix;
 	if(skinIndex >= 0){
-		MeshMatrices eachSkinData = meshMatrices[skinIndex];
+		// Not copied to a variable, it has 65 matrices.
 		vec4 inJointWeights = vIn.weight0;
 		vec4 inJointIndices = vIn.joint0;
-		mat4 skinMatrix = inJointWeights.x * eachSkinData.jointMatrices[int(inJointIndices.x)] +
-			inJointWeights.y * eachSkinData.jointMatrices[int(inJointIndices.y)] +
-			inJointWeights.z * eachSkinData.jointMatrices[int(inJointIndices.z)] +
-			inJointWeights.w * eachSkinData.jointMatrices[int(inJointIndices.w)];
-		transform = transform * eachSkinData.nodeMatrix * skinMatrix;
+		mat4 skinMatrix = inJointWeights.x * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.x)] +
+			inJointWeights.y * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.y)] +
+			inJointWeights.z * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.z)] +
+			inJointWeights.w * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.w)];
+		transform = transform * meshMatrices[skinIndex].nodeMatrix * skinMatrix;
 	}
 
 	vOut.pos = transform * vec4(vIn.pos.xyz, 1.0);

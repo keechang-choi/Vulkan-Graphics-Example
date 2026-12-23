@@ -33,6 +33,7 @@
 
 build/*
 imgui.ini
+__pycache__/
 scripts/output.txt
 scripts/error.txt
 bash.exe.stackdump

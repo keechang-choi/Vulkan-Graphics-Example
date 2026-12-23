@@ -53,14 +53,14 @@ void main()
 	vOut.normal = vIn.normal;
 	vOut.tangent = vIn.tangent;
 	if(skinIndex >= 0){
-		MeshMatrices eachSkinData = meshMatrices[skinIndex];
+		// Not copied to a variable, it has 65 matrices.
 		vec4 inJointWeights = vIn.weight0;
 		vec4 inJointIndices = vIn.joint0;
-		mat4 skinMatrix = inJointWeights.x * eachSkinData.jointMatrices[int(inJointIndices.x)] +
-			inJointWeights.y * eachSkinData.jointMatrices[int(inJointIndices.y)] +
-			inJointWeights.z * eachSkinData.jointMatrices[int(inJointIndices.z)] +
-			inJointWeights.w * eachSkinData.jointMatrices[int(inJointIndices.w)];
-		mat4 transform = eachSkinData.nodeMatrix * skinMatrix;
+		mat4 skinMatrix = inJointWeights.x * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.x)] +
+			inJointWeights.y * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.y)] +
+			inJointWeights.z * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.z)] +
+			inJointWeights.w * meshMatrices[skinIndex].jointMatrices[int(inJointIndices.w)];
+		mat4 transform = meshMatrices[skinIndex].nodeMatrix * skinMatrix;
 		vOut.pos = transform * vec4(vIn.pos.xyz, 1.0);
 		vOut.normal = normalize(inverse(transpose(transform)) * vec4(vIn.normal.xyz, 0.0));
 		float w = vIn.tangent.w;

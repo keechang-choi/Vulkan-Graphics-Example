@@ -2,8 +2,6 @@
 #version 450
 #extension GL_EXT_shader_atomic_float : enable
 
-#define COMPILE_ATOMIC_ADD
-
 struct VertexIn{
 	vec4 pos; // w as skinIndex
 	vec4 normal; // w not used
@@ -150,8 +148,6 @@ vec4 getNormal(in uint idx){ return calculateParticles[idx].normal; }
 void clearCorr(in uint idx){ calculateParticles[idx].corr = vec4(0.0); }
 void clearNormal(in uint idx){ calculateParticles[idx].normal = vec4(0.0); }
 #endif
-
-shared uint spinlock;
 
 layout (std430, set = 5, binding = 0) buffer DistConstraintSSBO{
 	DistConstraint distConstraints[ ];
@@ -320,9 +316,9 @@ void solveDistanceConstraintsGauss(in uint xIdx){
 	calculateParticles[id1].pos += vec4(corr1, 0.0);
 }
 
-// need spinlock shared variable when atomicAdd not supported
 // type : 0 -> normal,  1 -> corr
-void atomicAddVec3(in bool atomicAddSupported, in uint idx, in vec3 add, in uint type){
+// GPUs without atomic addition of floats use cloth_no_atomic_add.comp.
+void atomicAddVec3(in uint idx, in vec3 add, in uint type){
 #ifdef VGE_WEB
 	for(int i=0;i<3;i++){
 		if(type == 0){
@@ -332,49 +328,19 @@ void atomicAddVec3(in bool atomicAddSupported, in uint idx, in vec3 add, in uint
 		}
 	}
 #else
-	if(atomicAddSupported){
-#ifdef COMPILE_ATOMIC_ADD
-		if(type == 0){
-			atomicAdd(calculateParticles[idx].normal.x, add.x);
-			atomicAdd(calculateParticles[idx].normal.y, add.y);
-			atomicAdd(calculateParticles[idx].normal.z, add.z);
-		}else if(type == 1){
-			atomicAdd(calculateParticles[idx].corr.x, add.x);
-			atomicAdd(calculateParticles[idx].corr.y, add.y);
-			atomicAdd(calculateParticles[idx].corr.z, add.z);
-		}
-#endif
-	}else{
-		bool keepWaiting = true;
-		while(keepWaiting){
-			//acquire
-			uint originalValue = atomicCompSwap(spinlock, 0, 1);
-			if(originalValue == 0){
-				if(type == 0){
-					calculateParticles[idx].normal.x += add.x;
-					calculateParticles[idx].normal.y += add.y;
-					calculateParticles[idx].normal.z += add.z;
-				}else if(type == 1){
-					calculateParticles[idx].corr.x += add.x;
-					calculateParticles[idx].corr.y += add.y;
-					calculateParticles[idx].corr.z += add.z;
-				}
-				memoryBarrierBuffer();
-				keepWaiting = false;
-				//release
-				atomicExchange(spinlock, 0);
-			}
-		}	
+	if(type == 0){
+		atomicAdd(calculateParticles[idx].normal.x, add.x);
+		atomicAdd(calculateParticles[idx].normal.y, add.y);
+		atomicAdd(calculateParticles[idx].normal.z, add.z);
+	}else if(type == 1){
+		atomicAdd(calculateParticles[idx].corr.x, add.x);
+		atomicAdd(calculateParticles[idx].corr.y, add.y);
+		atomicAdd(calculateParticles[idx].corr.z, add.z);
 	}
 #endif
 }
 
 void solveDistanceConstraintsJacobi(in uint xIdx){
-	// spinlock init
-	spinlock = 0;
-	memoryBarrierShared();
-	barrier();	
-
 	uint firstConstraintIdx = pushConstants.constraintInfo.x;
 	uint constraintSize = pushConstants.constraintInfo.y;
 	if(xIdx >= constraintSize){
@@ -394,10 +360,9 @@ void solveDistanceConstraintsJacobi(in uint xIdx){
 		l0,
 		corr0,
 		corr1);
-	// TODO: spin lock for each subgroup id
 	// NOTE: atomic add
-	atomicAddVec3(computeUbo.atomicAdd == 1, id0, corr0, 1);
-	atomicAddVec3(computeUbo.atomicAdd == 1, id1, corr1, 1);
+	atomicAddVec3(id0, corr0, 1);
+	atomicAddVec3(id1, corr1, 1);
 }
 
 void addCorrections(in uint xIdx){
@@ -421,11 +386,6 @@ void updateVel(in uint xIdx){
 }
 
 void updateMesh(in uint xIdx){
-	// spinlock init
-	spinlock = 0;
-	memoryBarrierShared();
-	barrier();
-
 	if (xIdx >= indicesIn.length()) {
 		return;	
 	}
@@ -448,7 +408,7 @@ void updateMesh(in uint xIdx){
 		renderParticles[3*xIdx+2].normal = normal;
 	} else{
 		for(uint i=0;i<3;i++){
-			atomicAddVec3(computeUbo.atomicAdd == 1, indicesIn[3*xIdx+i], normal.xyz, 0);
+			atomicAddVec3(indicesIn[3*xIdx+i], normal.xyz, 0);
 		}
 	}
 }

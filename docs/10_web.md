@@ -1,9 +1,9 @@
 # Web build (WebAssembly + WebGPU)
 
-All examples also run in a browser, from the same C++ and GLSL sources.
+All examples also run in a browser, from the same C++ and shader sources.
 
 ```
-.\scripts\setup_web.ps1          # once: Emscripten 7.0.5 and Tint, about 2 GB
+.\scripts\setup_web.ps1          # once: Emscripten 7.0.5, Tint, slangc, about 2 GB
 .\dev web triangle               # build (Release), serve on localhost:8092, open
 .\dev web particle --preset ship # arguments work as on the desktop
 ```
@@ -21,7 +21,8 @@ A browser with WebGPU is needed, and `https://` or `localhost`: on a plain
 
 `setup_web.ps1` writes the tool locations to `cmake/WebTools.local.cmake`. The
 variables `VGE_EMSDK`, `VGE_TINT_DIR` and `VGE_PYTHON` (with pillow and numpy) do
-the same.
+the same. `VGE_SLANG_DIR` is optional, without slangc there are only the GLSL
+shaders.
 
 ## How it works
 
@@ -123,18 +124,41 @@ and lists the scenes (presets) of each example:
 `--width` and `--height` are the size of the canvas. Do not scale it with CSS, the
 mouse position would no longer match. One example per page: use an `<iframe>` for several, which also ends the old one.
 
-## Why not Slang
+## Slang shaders, to compare
 
-Slang could replace GLSL as the source language, and was tried on the 96 existing
-shaders without changes:
+`triangle` and `cloth` have all their shaders in Slang too, next to the GLSL files:
 
-| Route | Translated |
-| --- | --- |
-| GLSL → SPIR-V (glslang) → WGSL (Tint) | 81 |
-| GLSL → SPIR-V (Slang) → WGSL (Tint) | 67 |
-| GLSL → WGSL (Slang) | 50 |
+```
+.\dev run cloth --shaders slang
+.\dev web cloth --shaders slang
+```
 
-Its WGSL cannot use specialization constants for array sizes or work group sizes,
-which the compute shaders need. With the changes in `glsl_to_wgsl.py` the first
-route handles every shader the web build uses. SPIR-V from Slang could enter
-the same route later, so new shaders may still be written in it.
+| | GLSL | Slang |
+| --- | --- | --- |
+| Desktop | glslang → SPIR-V | slangc → GLSL → glslang → SPIR-V |
+| Web | glslang → SPIR-V → Tint → WGSL | slangc → WGSL |
+| Limits of WebGPU are handled by | `glsl_to_wgsl.py` | the shaders, with [common/vge.slang](../shaders/common/vge.slang) |
+| Entry points | one file each | functions `<name>_<stage>`, several per file |
+
+slangc comes with recent Vulkan SDKs and with `setup_web.ps1`. CMake finds it through
+`VGE_SLANG_DIR` or the SDK ([cmake/Slang.cmake](../cmake/Slang.cmake)).
+
+Image and speed are the same (`cloth`: 0.33 ms on the desktop, 2.7 ms on the web,
+without a frame rate limit).
+
+What the Slang shaders have to do themselves:
+
+- `BIND(b, set)` gives the numbers above, `PUSH_CONSTANT` a uniform buffer.
+- `GROUP_SIZE(x, y, z)`: Slang cannot size work groups with specialization
+  constants in WGSL. [slang_to_wgsl.py](../scripts/slang_to_wgsl.py) puts them in.
+- `AtomicFloat`: compare and swap on the web.
+- `clipPosition()` flips the y axis.
+- `#ifdef WEB` where the vertex shader replaces a geometry shader.
+- Sample textures before a branch: `?:` and `&&` short-circuit in Slang.
+
+On the desktop `-emit-spirv-via-glsl` is used. The SPIR-V that slangc writes directly
+needs `maintenance4` (`LocalSizeId`) and `shaderBufferFloat32Atomics`, and
+validation layers older than Slang reject it.
+
+To add an example, write `shaders/<example>/*.slang` with every shader it loads, under
+the same names.

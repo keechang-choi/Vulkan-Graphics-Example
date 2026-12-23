@@ -73,6 +73,7 @@ public:
   // Constant time step in seconds instead of the measured frame time.
   std::optional<float> fixedDt;
   std::optional<bool> showUi;
+  std::string shaderLanguage = "glsl";  // --shaders
   std::optional<int> winX;
   std::optional<int> winY;
   std::string title = "Vulkan Example KC";

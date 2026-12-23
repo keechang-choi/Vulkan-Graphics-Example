@@ -114,6 +114,11 @@ function(vge_web_example EXAMPLE)
   vge_web_shaders(${EXAMPLE} FILES EMBED)
   add_custom_target(${EXAMPLE}_wgsl DEPENDS ${FILES})
   add_dependencies(${EXAMPLE} ${EXAMPLE}_wgsl imgui_wgsl)
+  if(SLANG_WGSL_${EXAMPLE})
+    add_custom_target(${EXAMPLE}_slang DEPENDS ${SLANG_WGSL_${EXAMPLE}})
+    add_dependencies(${EXAMPLE} ${EXAMPLE}_slang)
+    list(APPEND EMBED ${SLANG_EMBED_${EXAMPLE}})
+  endif()
   if("common" IN_LIST VGE_SHADERS_${EXAMPLE})
     add_dependencies(${EXAMPLE} common_wgsl)
     list(APPEND EMBED ${COMMON_EMBED})
@@ -153,7 +158,8 @@ function(vge_web_example EXAMPLE)
     target_link_options(${EXAMPLE} PRIVATE "SHELL:${PACK} \"${ENTRY}\"")
   endforeach()
   set_property(TARGET ${EXAMPLE} PROPERTY LINK_DEPENDS
-    ${FILES} ${IMGUI_WGSL} ${VGE_WEB_PAGE} ${ASSETS_DONE})
+    ${FILES} ${IMGUI_WGSL} ${VGE_WEB_PAGE} ${ASSETS_DONE}
+    ${SLANG_WGSL_${EXAMPLE}})
   target_link_options(${EXAMPLE} PRIVATE
     -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=web
     # web/vge.js calls main() with the arguments of the page

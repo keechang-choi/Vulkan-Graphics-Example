@@ -421,6 +421,7 @@ void VgeBase::updateUIOverlay() {
                    ImGuiWindowFlags_NoMove*/);
   ImGui::TextUnformatted(title.c_str());
   ImGui::TextUnformatted(physicalDevice.getProperties().deviceName);
+  if (shaderLanguage == "slang") ImGui::TextUnformatted("Slang shaders");
   ImGui::Text("%.2f ms/frame (%.1d fps)", (1000.0f / lastFPS), lastFPS);
 
   // ImGui::PushItemWidth(110.0f * uiOverlay->getScale());
@@ -443,7 +444,11 @@ void VgeBase::drawUI(const vk::raii::CommandBuffer& commandBuffer) {
 
 void VgeBase::onUpdateUIOverlay() {}
 
-std::string VgeBase::getShadersPath() { return VGE_SHADERS_DIR; }
+std::string VgeBase::getShadersPath() {
+  std::string path = VGE_SHADERS_DIR;
+  if (shaderLanguage == "slang") path += "/slang";
+  return path;
+}
 std::string VgeBase::getAssetsPath() { return VGE_ASSETS_DIR; }
 
 void VgeBase::setupCommandLineParser(CLI::App& app) {
@@ -466,6 +471,10 @@ void VgeBase::setupCommandLineParser(CLI::App& app) {
                  "Write the last frame to this PNG file");
   app.add_option("--fixed-dt", fixedDt, "Constant time step in seconds");
   app.add_flag("--ui,!--no-ui", showUi, "Show or hide the UI");
+  app.add_option("--shaders", shaderLanguage,
+                 "Source language of the shaders, slang only for some examples")
+      ->check(CLI::IsMember({"glsl", "slang"}))
+      ->capture_default_str();
   app.add_option("-f, --frame", MAX_CONCURRENT_FRAMES, "Max frames in-flight")
       ->capture_default_str();
 }
