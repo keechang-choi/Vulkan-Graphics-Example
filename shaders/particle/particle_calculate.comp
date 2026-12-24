@@ -48,9 +48,11 @@ layout (local_size_x_id = 3) in;
 // Share data between computer shader invocations to speed up caluclations
 shared vec4 sharedData[SHARED_DATA_SIZE];
 
-// dummy 0.0 at last for c
-const float o2c[3] = float[](0.0, 1.0, 0.0);
-const float o2d[2] = float[](0.5, 0.5);
+// c is read at INTEGRATE_STEP (1 to 4), d at INTEGRATE_STEP - 1. All steps need
+// an element, also those that an integrator does not have: WebGPU checks constant
+// indices in branches that are never taken too.
+const float o2c[5] = float[](0.0, 1.0, 0.0, 0.0, 0.0);
+const float o2d[4] = float[](0.5, 0.5, 0.0, 0.0);
 
 const float o4c[5] = float[](0.67560359597, -0.17560359597, -0.17560359597, 0.67560359597, 0.0);
 const float o4d[4] = float[](1.35120719196, -1.70241438392, 1.35120719196, 0.0);

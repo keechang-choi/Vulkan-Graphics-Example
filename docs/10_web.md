@@ -80,6 +80,9 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
   as they are.
 - Optional features of WebGPU must not be required, many phones lack
   `float32-filterable` for example. Test with `web_shot.mjs --features 0`.
+- Constant array indices must be in range for every value of the specialization
+  constants, also in branches that these constants switch off. Otherwise the
+  pipeline is invalid, and only with those values: test every preset.
 
 ## Checking a change
 
