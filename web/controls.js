@@ -64,6 +64,19 @@ const SPOID = [
   ["drop", "Space", "drop paint", "wide"],
 ];
 
+// What a touch does, in the examples that read the mouse: [text, title] for the
+// left, right and middle button.
+const MOUSE = {
+  particle: [
+    ["L attract", "left button: attract the particles (model scenes)"],
+    ["R repel", "right button: push the particles away (model scenes)"],
+    ["M return", "middle button: back to the start (model scenes)"],
+  ],
+  cloth: [["L grab", "left button"], ["R", "right button"], ["M", "middle button"]],
+  pbd: [["L grab", "left button"], ["R", "right button"], ["M", "middle button"]],
+};
+const MOUSE_BUTTONS = [0, 2, 1];  // MouseEvent.button of these
+
 const STYLE = `
 .vge-controls, .vge-controls * { box-sizing: border-box; user-select: none;
   -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
@@ -80,8 +93,75 @@ const STYLE = `
   text-shadow: 0 0 3px #000; }
 .vge-pad > .wide { grid-column: 1 / -1; }
 .vge-top { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; }
-.vge-controls.closed .vge-side, .vge-controls.closed .pause { display: none; }
+.vge-mouse { position: absolute; top: calc(var(--size) + 14px); right: 8px;
+  display: flex; }
+.vge-controls .vge-mouse button { padding: 0 8px; border-radius: 0; }
+.vge-controls .vge-mouse button:first-child { border-radius: 8px 0 0 8px; }
+.vge-controls .vge-mouse button:last-child { border-radius: 0 8px 8px 0; }
+.vge-controls button[aria-checked="true"] { background: #2a7fffcc; }
+.vge-controls.closed .vge-side, .vge-controls.closed .pause,
+.vge-controls.closed .vge-mouse { display: none; }
 `;
+
+/**
+ * Makes touches, and the left button of a mouse, act as the button that
+ * `chosen` returns. GLFW itself takes every touch as the left button.
+ */
+function remapMouse(canvas, chosen) {
+  let held = null;  // { button, touch, last } while pressed
+  const send = (type, { clientX, clientY }) => {
+    const buttons = type === "mouseup" ? 0 : held.button === 2 ? 2 : 4;
+    canvas.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, view: window, clientX, clientY,
+      button: type === "mousemove" ? 0 : held.button, buttons,
+    }));
+    held.last = { clientX, clientY };
+  };
+  const take = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const press = (at, touch) => {
+    held = { button: chosen(), touch };
+    canvas.focus({ preventScroll: true });
+    send("mousemove", at);  // the position is that of the last touch
+    send("mousedown", at);
+  };
+  const release = (at) => {
+    send("mouseup", at);
+    held = null;
+  };
+
+  const options = { capture: true, passive: false };
+  canvas.addEventListener("touchstart", (event) => {
+    if (held) return take(event);  // one finger at a time, like GLFW
+    // A finger that GLFW already follows stays with it.
+    if (chosen() === 0 || event.touches.length > 1) return;
+    take(event);
+    press(event.changedTouches[0], event.changedTouches[0].identifier);
+  }, options);
+  for (const type of ["touchmove", "touchend", "touchcancel"]) {
+    canvas.addEventListener(type, (event) => {
+      if (!held) return;
+      take(event);
+      const touch = [...event.changedTouches].find((t) => t.identifier === held.touch);
+      if (!touch) return;
+      type === "touchmove" ? send("mousemove", touch) : release(touch);
+    }, options);
+  }
+  canvas.addEventListener("mousedown", (event) => {
+    if (!event.isTrusted || event.button !== 0 || chosen() === 0 || held) return;
+    take(event);
+    press(event);
+  }, options);
+  window.addEventListener("mouseup", (event) => {
+    if (!event.isTrusted || event.button !== 0 || !held || held.touch !== undefined) return;
+    take(event);
+    release(event);
+  }, options);
+  window.addEventListener("blur", () => held && release(held.last));
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+}
 
 export function addControls(example, canvas) {
   const make = (tag, className, parent) => {
@@ -154,5 +234,28 @@ export function addControls(example, canvas) {
   toggle.tabIndex = -1;
   toggle.addEventListener("mousedown", (event) => event.preventDefault());
   toggle.onclick = () => root.classList.toggle("closed");
+
+  if (MOUSE[example]) {
+    let chosen = 0;
+    const group = make("div", "vge-mouse", root);
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", "mouse button of a touch");
+    const radios = MOUSE[example].map(([text, title], i) => {
+      const radio = make("button", "", group);
+      radio.textContent = text;
+      radio.title = title;
+      radio.setAttribute("role", "radio");
+      radio.tabIndex = -1;
+      radio.addEventListener("mousedown", (event) => event.preventDefault());
+      radio.onclick = () => choose(i);
+      return radio;
+    });
+    const choose = (i) => {
+      chosen = MOUSE_BUTTONS[i];
+      radios.forEach((radio, j) => radio.setAttribute("aria-checked", i === j));
+    };
+    choose(0);
+    remapMouse(canvas, () => chosen);
+  }
   return root;
 }

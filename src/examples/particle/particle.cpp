@@ -664,7 +664,13 @@ void VgeExample::createStorageBuffers() {
     attractors.push_back(attractorsData[i]);
   }
 
-  std::vector<Particle> particles;
+  struct InitialParticle {
+    glm::vec4 pos;
+    glm::vec4 vel;
+    glm::vec4 attractionWeight{0.f};
+  };
+  std::vector<InitialParticle> particles;
+  particles.reserve(numParticles);
   vgeu::Random random(1111);
 
   // std::vector<float> colors{
@@ -688,7 +694,7 @@ void VgeExample::createStorageBuffers() {
           numParticles - numParticlesPerAttractor * (attractors.size() - 1);
     }
     for (size_t j = 0; j < numParticlesPerAttractor; j++) {
-      Particle& particle = particles.emplace_back();
+      InitialParticle& particle = particles.emplace_back();
       glm::vec3 position;
       glm::vec3 velocity;
       float mass;
@@ -733,8 +739,6 @@ void VgeExample::createStorageBuffers() {
         float r2 = random.uniform();
         particle.attractionWeight.x = std::sqrt(r1) * (1.f - r2);
         particle.attractionWeight.y = std::sqrt(r1) * r2;
-        // initial pos
-        particle.pk[1] = particle.pos;
       }
     }
   }
@@ -747,28 +751,37 @@ void VgeExample::createStorageBuffers() {
   // ssbo staging
   {
     vgeu::VgeuBuffer stagingBuffer(
-        globalAllocator->getAllocator(), sizeof(Particle), particles.size(),
+        globalAllocator->getAllocator(), particleStride(), particles.size(),
         vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
             VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    std::memcpy(stagingBuffer.getMappedData(), particles.data(),
-                stagingBuffer.getBufferSize());
+    if (attractionType == 1) {
+      auto* out = static_cast<ModelParticle*>(stagingBuffer.getMappedData());
+      for (const InitialParticle& p : particles)
+        *out++ = {p.pos,          p.vel, glm::vec4{0.f},
+                  glm::vec4{0.f}, p.pos, p.attractionWeight};
+    } else {
+      auto* out = static_cast<Particle*>(stagingBuffer.getMappedData());
+      for (const InitialParticle& p : particles)
+        *out++ = {p.pos, p.vel, {}, {}, p.attractionWeight};
+    }
     compute.storageBuffers.resize(MAX_CONCURRENT_FRAMES);
     for (size_t i = 0; i < compute.storageBuffers.size(); i++) {
       compute.storageBuffers[i] = std::make_unique<vgeu::VgeuBuffer>(
-          globalAllocator->getAllocator(), sizeof(Particle), particles.size(),
+          globalAllocator->getAllocator(), particleStride(), particles.size(),
           vk::BufferUsageFlagBits::eVertexBuffer |
               vk::BufferUsageFlagBits::eTransferSrc |
               vk::BufferUsageFlagBits::eTransferDst |
               vk::BufferUsageFlagBits::eStorageBuffer,
           VMA_MEMORY_USAGE_AUTO, 0, queueFamilies);
       compute.readbackBuffers.push_back(std::make_unique<vgeu::VgeuBuffer>(
-          globalAllocator->getAllocator(), sizeof(Particle),
+          globalAllocator->getAllocator(), particleStride(),
           kNumPlottedParticles, vk::BufferUsageFlagBits::eTransferDst,
           VMA_MEMORY_USAGE_AUTO,
           VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
               VMA_ALLOCATION_CREATE_MAPPED_BIT));
-      std::memcpy(compute.readbackBuffers[i]->getMappedData(), particles.data(),
+      std::memcpy(compute.readbackBuffers[i]->getMappedData(),
+                  stagingBuffer.getMappedData(),
                   compute.readbackBuffers[i]->getBufferSize());
     }
     vgeu::oneTimeSubmit(
@@ -896,7 +909,7 @@ void VgeExample::createStorageBuffers() {
 
 void VgeExample::createVertexSCI() {
   // vertex binding and attribute descriptions
-  vertexInfos.bindingDescriptions.emplace_back(0 /*binding*/, sizeof(Particle),
+  vertexInfos.bindingDescriptions.emplace_back(0 /*binding*/, particleStride(),
                                                vk::VertexInputRate::eVertex);
 
   vertexInfos.attributeDescriptions.emplace_back(
@@ -1261,18 +1274,22 @@ void VgeExample::draw() {
   // NOTE: temporary reading ssbo, need fence for synch
   {
     compute.readbackBuffers[currentFrameIndex]->invalidate();
-    const Particle* ps = static_cast<const Particle*>(
+    const auto* data = static_cast<const std::byte*>(
         compute.readbackBuffers[currentFrameIndex]->getMappedData());
-    glm::vec3 p1(ps[0].pos);
-    glm::vec3 p2(ps[1].pos);
+    // pos and vel are at the same place in ModelParticle
+    const Particle* ps[2] = {
+        reinterpret_cast<const Particle*>(data),
+        reinterpret_cast<const Particle*>(data + particleStride())};
+    glm::vec3 p1(ps[0]->pos);
+    glm::vec3 p2(ps[1]->pos);
     dist = glm::distance(p1, p2);
     max_dist = std::max(max_dist, dist);
     min_dist = std::min(min_dist, dist);
 
-    glm::vec3 v1(ps[0].vel);
-    glm::vec3 v2(ps[1].vel);
-    float m1 = ps[0].pos.w;
-    float m2 = ps[1].pos.w;
+    glm::vec3 v1(ps[0]->vel);
+    glm::vec3 v2(ps[1]->vel);
+    float m1 = ps[0]->pos.w;
+    float m2 = ps[1]->pos.w;
     energy = (0.5 * (m1 * glm::dot(v1, v1) + m2 * glm::dot(v2, v2))) +
              (-1 * gravity * m1 * m2 / dist);
     max_energy = std::max(max_energy, energy);

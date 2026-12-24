@@ -51,6 +51,20 @@ struct Particle {
   glm::vec4 attractionWeight;
 };
 
+// For the attraction to a model, which has only one integrator. A million of
+// them fit in the 128 MB that WebGPU guarantees for a storage buffer.
+struct ModelParticle {
+  glm::vec4 pos;
+  glm::vec4 vel;
+  glm::vec4 pk;
+  glm::vec4 vk;
+  glm::vec4 initialPos;
+  glm::vec4 attractionWeight;
+};
+// The plot and the vertex input read these from both.
+static_assert(offsetof(Particle, pos) == offsetof(ModelParticle, pos) &&
+              offsetof(Particle, vel) == offsetof(ModelParticle, vel));
+
 struct SpecializationData {
   uint32_t sharedDataSize;
   uint32_t integrator;
@@ -284,6 +298,9 @@ public:
   std::vector<float> energyValues = std::vector<float>(1000, energy);
 
   static constexpr uint32_t kNumPlottedParticles = 2;
+  uint32_t particleStride() const {
+    return attractionType == 1 ? sizeof(ModelParticle) : sizeof(Particle);
+  }
   uint32_t attractionType = 0u;
   uint32_t desiredSharedDataSize = 256u;
   uint32_t sharedDataSize;

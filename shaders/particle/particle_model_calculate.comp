@@ -23,12 +23,13 @@ struct AnimatedVertex{
 	vec4 tangent;
 };
 
-struct Particle
+struct Particle // ModelParticle in particle.hpp
 {
 	vec4 pos;
 	vec4 vel;
-	vec4 pk[4];
-	vec4 vk[4];
+	vec4 pk;
+	vec4 vk;
+	vec4 initialPos;
 	vec4 attractionWeight;
 };
 
@@ -122,14 +123,14 @@ void main()
 		targetPos = ubo.clickData.xyz;
 		dirSign = -1.0;
 	}else if(ubo.clickData.w == 3.0){
-		targetPos = particlesIn[index].pk[1].xyz;
+		targetPos = particlesIn[index].initialPos.xyz;
 	}
 	vec3 r = targetPos-position.xyz;
 	acceleration.xyz = ubo.gravity * dirSign * normalize(r) * pow(dot(r, r), 0.5) - 
 		ubo.soften * normalize(velocity.xyz) * pow(dot(velocity.xyz, velocity.xyz), ubo.power);
 
 	
-	particles[index].pk[0].xyz = ubo.dt * velocity.xyz; 
-	particles[index].vk[0].xyz = ubo.dt * acceleration.xyz;
+	particles[index].pk.xyz = ubo.dt * velocity.xyz; 
+	particles[index].vk.xyz = ubo.dt * acceleration.xyz;
 
 }

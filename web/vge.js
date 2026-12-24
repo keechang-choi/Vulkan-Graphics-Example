@@ -4,7 +4,8 @@
 //   await start("triangle", { canvas, args: ["--width", "800"], log: console.log });
 //
 // `args` are the command line arguments of the desktop version. Without
-// `optionalFeatures` the GPU can do as little as that of many phones.
+// `optionalFeatures` the GPU can do as little as WebGPU guarantees, which is close
+// to many phones: no optional features, and buffers of at most 128 MB in a shader.
 
 // Used by some examples, optional in WebGPU.
 const FEATURES = [
@@ -23,7 +24,7 @@ async function requestDevice(optional) {
   if (!adapter) throw new Error("No WebGPU adapter found");
   // The defaults are small, take what the GPU has.
   const requiredLimits = {};
-  for (const name in adapter.limits) {
+  for (const name in optional ? adapter.limits : {}) {
     const value = adapter.limits[name];
     if (typeof value === "number") requiredLimits[name] = value;
   }

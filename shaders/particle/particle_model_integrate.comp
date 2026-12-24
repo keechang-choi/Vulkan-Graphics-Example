@@ -1,12 +1,13 @@
 
 #version 450
 
-struct Particle
+struct Particle // ModelParticle in particle.hpp
 {
 	vec4 pos;
 	vec4 vel;
-	vec4 pk[4];
-	vec4 vk[4];
+	vec4 pk;
+	vec4 vk;
+	vec4 initialPos;
 	vec4 attractionWeight;
 };
 
@@ -58,8 +59,8 @@ void main()
 
 	
 	// euler method
-	particles[index].pos.xyz = particlesIn[index].pos.xyz + particles[index].pk[0].xyz;
-	particles[index].vel.xyz = particlesIn[index].vel.xyz + particles[index].vk[0].xyz;
+	particles[index].pos.xyz = particlesIn[index].pos.xyz + particles[index].pk.xyz;
+	particles[index].vel.xyz = particlesIn[index].vel.xyz + particles[index].vk.xyz;
 	
 	if(ubo.tailWriteSlot >= 0){
 		tails[index*ubo.numTailSlots + ubo.tailWriteSlot].pos = vec4(particles[index].pos.xyz, particles[index].vel.w);

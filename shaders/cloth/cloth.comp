@@ -20,12 +20,6 @@ struct VertexOut{
 	vec2 uv;
 };
 
-struct MeshMatrices{
-	mat4 nodeMatrix;
-	mat4 jointMatrices[64];
-	vec4 jointCount;
-};
-
 struct ParticleCalculate{
 	vec4 prevPos;
 	vec4 pos;
@@ -100,9 +94,6 @@ layout (set = 2, binding = 0) uniform ModelUbo
 } modelUbo;
 
 
-layout (std430, set = 3, binding = 0) readonly buffer SkinSSBO{
-	MeshMatrices meshMatrices[ ];
-};
 // animation output, used in cloth calculation
 layout (std430, set = 3, binding = 1) readonly buffer VertexOutSSBO{
 	VertexOut verticesOut[ ];

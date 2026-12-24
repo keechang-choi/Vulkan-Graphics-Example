@@ -4,7 +4,7 @@
 //   node scripts/web_shot.mjs <example> <out.png> [--config Release] [--wait ms]
 //        [--size 1280x720] [--url address] [-- arguments of the example]
 //        [--controls 1]  with the buttons of the page
-//        [--features 0]  without optional features of WebGPU, like many phones
+//        [--features 0]  only what WebGPU guarantees, like many phones
 //        [--click x,y] [--drag x0,y0,x1,y1] [--hold key]
 //        [--touch x,y]   after half of the time
 //

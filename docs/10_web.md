@@ -79,7 +79,10 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
   ([scripts/web_assets.py](../scripts/web_assets.py)). The files in `assets/` stay
   as they are.
 - Optional features of WebGPU must not be required, many phones lack
-  `float32-filterable` for example. Test with `web_shot.mjs --features 0`.
+  `float32-filterable` for example. Test with `web_shot.mjs --features 0`, which
+  also lowers the limits to those that WebGPU guarantees: 128 MB per storage
+  buffer, 8 storage buffers per shader stage, 32 bytes per pixel in all color
+  attachments together. `deferred` (40) and `pbr` (48) need more than the last one.
 - Constant array indices must be in range for every value of the specialization
   constants, also in branches that these constants switch off. Otherwise the
   pipeline is invalid, and only with those values: test every preset.
@@ -106,7 +109,8 @@ compare with.
 
 Copy `<example>.js`, `.wasm`, `.data` (if there is one) and `vge.js`.
 [web/controls.js](../web/controls.js) adds buttons for the keys, for touch screens,
-and lists the scenes (presets) of each example:
+and lists the scenes (presets) of each example. Where an example reads the mouse,
+it also lets a touch act as the left, right or middle button:
 
 ```html
 <div style="position: relative; width: fit-content">
