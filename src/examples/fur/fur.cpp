@@ -65,7 +65,9 @@ const std::vector<std::string> kPresets{
     "gold-fox",      "copper-curls",  "neon-anemone",  "oil-helmet",
     "grass-hills",   "mohawk-helmet", "hairy-ship",    "amber-shell",
     "plastic-brush", "own-helmet",    "own-ship",      "flower-hills",
-    "wheat-field",   "reed-valley",   "alpine",        "hairy-planet"};
+    "wheat-field",   "reed-valley",   "alpine",        "hairy-planet",
+    "running-fox",   "neon-runner"};
+const std::vector<std::string> kPaths{"stand", "circle"};
 const std::vector<std::string> kGrasses{"none",   "lawn",  "meadow",   "tall",
                                         "wheat",  "reeds", "lavender", "dry",
                                         "frozen", "alien"};
@@ -192,7 +194,12 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "Step 8: without any fur at first");
   app.add_option("--animation", opts.animation,
                  "Of the fox. 0: run, 1: survey, 2: walk, -1: none")
-      ->check(CLI::Range(-1, 2))
+      ->check(CLI::Range(-1, 2));
+  app.add_option("--path", opts.path,
+                 "circle: the fox gets ahead when it walks or runs")
+      ->check(CLI::IsMember(kPaths));
+  app.add_option("--animation-speed", opts.animationSpeed)
+      ->check(CLI::Range(0.f, 3.f))
       ->capture_default_str();
   app.add_option("--shells", opts.shellCount)->check(CLI::Range(1, 128));
   app.add_option("--light-model", opts.lightModel,
@@ -201,6 +208,8 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--shadow", opts.shadow)->check(CLI::Range(0.f, 1.f));
   app.add_option("--strands", opts.strandCount)
       ->check(CLI::Range(1, int(kMaxStrands)));
+  app.add_option("--length", opts.length, "Of the strands, the fox is 2 high")
+      ->check(CLI::Range(0.02f, 2.f));
 }
 
 void VgeExample::setOptions(const std::optional<Options>& options) {
@@ -211,6 +220,8 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   const Options given = opts;
   applyPreset();
   if (!given.model.empty()) opts.model = given.model;
+  if (given.animation != Options::kFromPreset) opts.animation = given.animation;
+  if (!given.path.empty()) opts.path = given.path;
   if (!given.look.empty() && given.look != opts.look) {
     opts.look = given.look;
     applyLook();
@@ -231,6 +242,7 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   if (given.dye >= 0.f) opts.textureAmount = given.dye;
   if (!given.pattern.empty()) opts.pattern = given.pattern;
   if (given.strandCount > 0) opts.style.strandCount = given.strandCount;
+  if (given.length > 0.f) opts.style.length = given.length;
 }
 
 void VgeExample::applyLook() { opts.style = createStyle(opts.look); }
@@ -343,6 +355,8 @@ void VgeExample::applyPreset() {
     applyGrass();
   };
   use("fox", "soft", "hair");
+  opts.animation = 1;
+  opts.path = "stand";
   if (name == "steel-wool") {
     use("sphere", "curly", "iron");
     style.curlRadius = 0.035f;
@@ -425,6 +439,16 @@ void VgeExample::applyPreset() {
     style.length = 0.09f;
   } else if (name == "hairy-planet") {
     grow("planet", "alien");
+  } else if (name == "running-fox") {
+    use("fox", "long", "hair");
+    style.length = 0.4f;
+    opts.animation = 0;
+    opts.path = "circle";
+  } else if (name == "neon-runner") {
+    use("fox", "soft", "neon");
+    style.length = 0.3f;
+    opts.animation = 0;
+    opts.path = "circle";
   }
 }
 
@@ -1120,21 +1144,71 @@ void VgeExample::updateMouse() {
   brushPressed = pressed;
 }
 
+glm::vec3 VgeExample::walkingDirection() const {
+  const glm::vec3 ahead = glm::normalize(glm::vec3(modelMatrix[2]));
+  return glm::mat3(
+             glm::rotate(glm::mat4{1.f}, heading, glm::vec3{0.f, 1.f, 0.f})) *
+         ahead;
+}
+
+// The pose of the skeleton, and the way that the fox has gone
+void VgeExample::updateFox(float dt) {
+  if (opts.model != "fox" || !opts.modelFile.empty()) return;
+  if (shownAnimation != opts.animation) {
+    const bool first = shownAnimation == Options::kFromPreset;
+    shownAnimation = opts.animation;
+    if (!first) {
+      oldPose = pose;
+      fade = 1.f;
+    }
+  }
+  if (opts.animation >= 0) animationTime += dt * opts.animationSpeed;
+  model->updateAnimation(currentFrameIndex, opts.animation, animationTime,
+                         true);
+  std::vector<vgeu::glTF::MeshMatricesData> matrices;
+  model->getSkinMatrices(matrices);
+  pose = matrices.front();
+  // For a moment this short, matrices can be mixed like numbers.
+  fade = std::max(fade - dt / 0.25f, 0.f);
+  if (fade > 0.f) {
+    const float old = fade * fade * (3.f - 2.f * fade);
+    pose.matrix += (oldPose.matrix - pose.matrix) * old;
+    for (int i = 0; i < MAX_JOINT_MATRICES; i++)
+      pose.jointMatrices[i] +=
+          (oldPose.jointMatrices[i] - pose.jointMatrices[i]) * old;
+  }
+
+  // As fast as the feet go back while they are on the ground, in units of the
+  // model: run, survey, walk
+  constexpr std::array<float, 3> kSpeeds{300.f, 0.f, 135.f};
+  constexpr float kRadius = 5.f;
+  float target = 0.f;
+  if (opts.path == "circle" && opts.animation >= 0)
+    target = kSpeeds[opts.animation] * opts.animationSpeed *
+             glm::length(glm::vec3(modelMatrix[2]));
+  walkingSpeed += (target - walkingSpeed) * (1.f - std::exp(-dt / 0.12f));
+  heading += walkingSpeed / kRadius * dt;
+  place += walkingDirection() * walkingSpeed * dt;
+}
+
 void VgeExample::updateUniforms() {
   const FurStyle& style = opts.style;
   const Step step = static_cast<Step>(opts.step);
   const bool styled = step >= Step::kStyle;
 
   ubo.projection = camera.getProjection();
-  ubo.view = camera.getView();
-  ubo.cameraPosition = glm::vec4(camera.getPosition(), time);
+  // The camera goes with the fox, but does not turn with it.
+  const glm::vec3 eye = camera.getPosition() + place;
+  ubo.view = glm::translate(camera.getView(), -place);
+  ubo.cameraPosition = glm::vec4(eye, time);
+  ubo.place = glm::vec4(place, opts.path == "circle" ? 1.f : 0.f);
 
   const float angle = glm::radians(opts.lightAngle);
   const glm::vec3 light =
       glm::normalize(glm::vec3{std::sin(angle), -0.95f, -std::cos(angle)});
   ubo.lightDirection = glm::vec4(light, opts.lightIntensity);
   // A camera for the light, just large enough for the model
-  const glm::vec3 center{0.f, -1.1f, 0.f};
+  const glm::vec3 center = place + glm::vec3{0.f, -1.1f, 0.f};
   const float radius = 2.7f;
   const glm::vec3 forward = -light;
   const glm::vec3 right =
@@ -1164,6 +1238,9 @@ void VgeExample::updateUniforms() {
   ubo.physics =
       glm::vec4(style.gravity, style.stiffness, style.damping, style.inertia);
   ubo.wind = glm::vec4(opts.wind, opts.gusts);
+  // Strands stay behind by themselves, shells have no memory.
+  if (step < Step::kStrands)
+    ubo.wind -= glm::vec4(3.f * walkingSpeed * walkingDirection(), 0.f);
   ubo.brush = glm::vec4(opts.brushRadius, opts.brushStrength, brushMode,
                         opts.trimLength);
   // Shells get their own cheap shadow, only strands are in the shadow map.
@@ -1213,7 +1290,7 @@ void VgeExample::updateUniforms() {
   const glm::vec3 direction = glm::mat3(camera.getInverseView()) *
                               glm::vec3{ndc.x / ubo.projection[0][0],
                                         ndc.y / ubo.projection[1][1], 1.f};
-  ubo.mouseOrigin = glm::vec4(camera.getPosition(), brushPressed ? 1.f : 0.f);
+  ubo.mouseOrigin = glm::vec4(eye, brushPressed ? 1.f : 0.f);
   ubo.mouseDirection =
       glm::vec4(glm::normalize(direction), brushBegins ? 1.f : 0.f);
   ubo.step =
@@ -1226,13 +1303,9 @@ void VgeExample::updateUniforms() {
 
   SkinData skin;
   skin.model = modelMatrix;
-  if (opts.model == "fox" && opts.modelFile.empty()) {
-    model->updateAnimation(currentFrameIndex, opts.animation, animationTime,
-                           true);
-    std::vector<vgeu::glTF::MeshMatricesData> matrices;
-    model->getSkinMatrices(matrices);
-    skin.mesh = matrices.front();
-  }
+  skin.place = glm::rotate(glm::translate(glm::mat4{1.f}, place), heading,
+                           glm::vec3{0.f, 1.f, 0.f});
+  skin.mesh = pose;
   std::memcpy(skinBuffers[currentFrameIndex]->getMappedData(), &skin,
               sizeof(skin));
 }
@@ -1268,7 +1341,7 @@ void VgeExample::render() {
   if (!paused) stepRest += std::min(frameTimer, 0.05f);
   substeps = static_cast<uint32_t>(stepRest / kTimeStep + 0.001f);
   stepRest = std::max(stepRest - substeps * kTimeStep, 0.f);
-  if (opts.animation >= 0) animationTime += substeps * kTimeStep;
+  updateFox(substeps * kTimeStep);
   time += substeps * kTimeStep;
 
   updateMouse();
@@ -1482,6 +1555,8 @@ void VgeExample::onUpdateUIOverlay() {
     int animation = opts.animation + 1;
     if (ImGui::Combo("animation", &animation, "none\0run\0survey\0walk\0"))
       opts.animation = animation - 1;
+    ImGui::SliderFloat("its speed", &opts.animationSpeed, 0.f, 3.f);
+    combo("path", kPaths, opts.path);
   }
   ImGui::Text("GPU: simulation %.2f, shadow %.2f, scene %.2f ms", gpuTimes[0],
               gpuTimes[1], gpuTimes[2]);

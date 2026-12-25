@@ -78,7 +78,11 @@ struct Options {
   std::string pattern;
   std::string grass;           // empty or none: fur
   std::string brush = "none";  // moves by itself, for running without a window
-  int animation = 1;           // of the fox, -1: none
+  // Of the fox, -1: none. kFromPreset, or empty: from the preset
+  static constexpr int kFromPreset = -2;
+  int animation = kFromPreset;
+  std::string path;  // stand or circle
+  float animationSpeed = 1.f;
   FurStyle style;
   StrandMaterial strandMaterial;
   Plant plant;
@@ -88,6 +92,7 @@ struct Options {
   float skyIntensity = 1.5f;
   bool showSky = true;
   int strandCount = 0;  // 0: from the look
+  float length = 0.f;   // 0: from the look
 
   glm::vec3 rootColor{0.20f, 0.10f, 0.05f};
   glm::vec3 tipColor{0.62f, 0.40f, 0.22f};
@@ -146,6 +151,7 @@ struct FurUbo {
   glm::vec4 plantColor{0.f};
   glm::vec4 plantMore{0.f};
   glm::vec4 life{0.f};
+  glm::vec4 place{0.f};
 };
 
 struct RestVertex {
@@ -176,6 +182,7 @@ struct SkinMaterial {
 };
 
 struct SkinData {
+  glm::mat4 place{1.f};
   glm::mat4 model{1.f};
   vgeu::glTF::MeshMatricesData mesh;
 };
@@ -214,6 +221,8 @@ private:
 
   void updateMouse();
   void updateUniforms();
+  void updateFox(float dt);
+  glm::vec3 walkingDirection() const;
   void recordCommands();
   void recordSimulation(const vk::raii::CommandBuffer& cmd);
   void recordShadow(const vk::raii::CommandBuffer& cmd);
@@ -229,7 +238,14 @@ private:
   std::vector<RestVertex> restVertices;
   std::vector<uint32_t> indices;
   std::vector<Root> roots;
+  // The fox: a new clip starts from the pose of the one before
   float animationTime = 0.f;
+  int shownAnimation = Options::kFromPreset;
+  float fade = 0.f;  // 1: the old pose, 0: the new clip
+  vgeu::glTF::MeshMatricesData pose, oldPose;
+  glm::vec3 place{0.f};
+  float heading = 0.f;
+  float walkingSpeed = 0.f;
   bool hasTexture = false;
   std::vector<SkinMaterial> skinMaterials;
   std::vector<vk::DescriptorImageInfo> skinTextures;  // 3 of each material

@@ -268,6 +268,15 @@ void main() {
       float segment = distance(rest[i], rest[i - 1]);
       vec3 before = x[i];
       x[i] = x[i - 1] + normalize(x[i] - x[i - 1] + 1e-7) * segment;
+      // Long hair lies down on the ground, as long as before.
+      float ground = -0.002 - 0.01 * root.random;
+      if (x[0].y < ground && x[i].y > ground) {
+        float down = ground - x[i - 1].y;
+        vec2 along = x[i].xz - x[i - 1].xz + 1e-5 * normal.xz + 1e-7;
+        x[i].xz = x[i - 1].xz + normalize(along) * sqrt(max(segment * segment - down * down, 0.0));
+        x[i].y = ground;
+        before.xz = mix(before.xz, old[i].xz, 0.3);  // friction
+      }
       // Otherwise the correction would count as velocity and the tips would
       // whip around.
       old[i] += 0.9 * (x[i] - before);

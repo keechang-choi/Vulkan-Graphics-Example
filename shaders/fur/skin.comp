@@ -17,6 +17,7 @@ struct RestVertex {
 layout(std430, set = 0, binding = 1) writeonly buffer Vertices { Vertex vertices[]; };
 layout(std430, set = 0, binding = 9) readonly buffer RestVertices { RestVertex restVertices[]; };
 layout(std430, set = 0, binding = 10) readonly buffer Skin {
+  mat4 place;  // where the model has walked to
   mat4 model;
   mat4 node;
   mat4 joints[64];
@@ -28,7 +29,7 @@ void main() {
   uint i = gl_GlobalInvocationID.x;
   if (i >= ubo.counts.z) return;
   RestVertex rest = restVertices[i];
-  mat4 transform = skin.model;
+  mat4 transform = skin.place * skin.model;
   if (rest.position.w >= 0.0) {
     transform = transform * skin.node *
                 (rest.weights.x * skin.joints[int(rest.joints.x)] +

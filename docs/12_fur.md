@@ -20,11 +20,12 @@
 | 8 | 수명: 맨살에서 자라고, 빠져서 바닥에 떨어지고, 다시 자란다 |
 
 - 모델: `--model sphere|fox|apple|helmet|ship|torus|knot|cube|seashell`, 다른 파일은 `--model-file 경로.gltf`
-- 스타일: `--look soft|long|curly|wet|hedgehog|peach`, 여우 동작: `--animation -1..2`
+- 스타일: `--look soft|long|curly|wet|hedgehog|peach`, 길이: `--length 0.02..2`
+- 여우 동작: `--animation 0|1|2` (달리기, 두리번, 걷기, -1은 멈춤), `--animation-speed 0..3`, `--path stand|circle`. `circle`이면 제자리가 아니라 원을 그리며 나아가고 카메라가 따라간다 (`--preset running-fox`)
 - 지형(7단계): `--model hills|dunes|mountain|island|valley|terraces|planet`
 - 풀(7단계): `--grass lawn|meadow|tall|wheat|reeds|lavender|dry|frozen|alien`. 지형이 아닌 모델에도 심을 수 있다 (`--model helmet --grass meadow`)
 - 재질(7단계): `--material own|leaf|hair|iron|gold|copper|glass|amber|plastic|neon|oil`, 털이 나는 곳: `--pattern all|top|stripes|spots|mohawk`
-- 프리셋(7단계): `--preset steel-wool|iron-hedgehog|glass-urchin|gold-fox|copper-curls|neon-anemone|oil-helmet|grass-hills|mohawk-helmet|hairy-ship|amber-shell|plastic-brush|own-helmet|own-ship|flower-hills|wheat-field|reed-valley|alpine|hairy-planet`
+- 프리셋(7단계): `--preset steel-wool|iron-hedgehog|glass-urchin|gold-fox|copper-curls|neon-anemone|oil-helmet|grass-hills|mohawk-helmet|hairy-ship|amber-shell|plastic-brush|own-helmet|own-ship|flower-hills|wheat-field|reed-valley|alpine|hairy-planet|running-fox|neon-runner`
 - `--dye 0..1`: 다른 재질의 가닥에도 모델의 텍스처 색을 섞는다 (`--model apple --material glass --dye 1`). `--vary 0..1`: `own`에서 부위별 차이의 크기
 - 마우스(4단계부터): 왼쪽 빗기, 오른쪽 불기, 가운데 자르기. 왼쪽 버튼의 역할은 UI에서 바꾼다. "grow back"이 원래대로 되돌린다
 - 수명(8단계): `--grow-seconds 4 --fall-rate 0.03 --grow-again 1 --start-bare 1`. 왼쪽 버튼에 "pluck"(뽑기)과 "grow"(자라게 하기)가 더 생긴다. UI의 "all fall out"은 털갈이
@@ -47,6 +48,8 @@ composite        톤 매핑과 UI
 
 - **부드러운 법선** (`loadModel`): 로우폴리 여우는 삼각형마다 법선이 달라서, 그대로 부풀리면 모서리마다 층이 찢어진다. 같은 위치의 정점끼리 법선을 평균한다.
 - **고르게 심기** (`growRoots`): 삼각형을 넓이에 비례해 고르고, 그 안에서 균일하게 점을 잡는다.
+- **동작과 이동** (`updateFox`): 발이 땅을 딛고 뒤로 가는 속도를 클립에서 재어, 그만큼 앞으로 옮긴다. 동작을 바꾸면 0.25초 동안 두 자세의 행렬을 섞는다. 가닥은 월드 좌표로 시뮬레이션하므로 이동에 따로 할 일이 없다. 털은 뒤로 눕고, 빠진 털은 지나온 자리에 남는다. 기억이 없는 shell에는 맞바람을 더한다.
+- **바닥** (`strand_sim.comp`): 바닥 밑으로 내려간 점은 바닥으로 올리고, 그 마디가 짧아진 만큼 수평으로 펴서 길이를 지킨다.
 - **길이 유지** (`strand_sim.comp`): 뿌리에서 끝으로 한 번에 맞추는 follow-the-leader. 옮긴 양의 90%를 이전 위치에도 더해 끝이 채찍처럼 튀지 않게 한다.
 - **털 속 그림자** (`lightVisibility`): 빛이 처음 만난 가닥에서 얼마나 깊은지로 빛을 줄인다. 가닥을 하나씩 세지 않는 근사다.
 - **얇은 가닥** (`strand.frag`): 폭을 1픽셀로 유지하고 투명하게 만든다. 정렬 대신 샘플마다 확률로 덮는다.
@@ -64,7 +67,7 @@ composite        톤 매핑과 UI
 재질의 반사와 굴절은 하늘과 바닥만 본다. 다른 가닥이나 몸은 비치지 않고, 그쪽을 향한 광선에는 어림한 색을 쓴다. 유리 가닥은 서로 비쳐 보이지 않는다. 떨어지는 가닥은 바닥에만 닿고, 몸이나 지형, 다른 가닥은 통과한다.
 
 
-가닥끼리는 부딪히지 않고, 몸과의 충돌은 뿌리 주변을 평면으로 본 근사다. shell의 무늬는 텍스처 좌표 대신 3D 격자로 만들어서, 가까이 보면 격자 방향이 드러난다.
+가닥끼리는 부딪히지 않고, 몸과의 충돌은 뿌리 주변을 평면으로 본 근사다. 그래서 `--length 1`처럼 아주 길면 가슴의 털이 다리를 통과해 보인다. 고치려면 뼈마다 캡슐 같은 충돌체가 필요하다. 달리는 속도는 발마다 조금씩 달라서 한 값으로 맞춘 것이라 발이 약간 미끄러진다. shell의 무늬는 텍스처 좌표 대신 3D 격자로 만들어서, 가까이 보면 격자 방향이 드러난다.
 
 ## 참고
 

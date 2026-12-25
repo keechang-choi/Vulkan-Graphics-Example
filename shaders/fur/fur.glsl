@@ -67,6 +67,7 @@ layout(std140, set = 0, binding = 0) uniform FurUbo {
   vec4 plantColor;      // of the heads, w: 1: many colors
   vec4 plantMore;       // patches of other colors, difference between materials
   vec4 life;            // seconds to grow (0: off), fall out per second, grow again, start
+  vec4 place;           // of the walking fox, w: 1 if it walks
 } ubo;
 
 // Strands of the same material as the model below them
