@@ -68,7 +68,6 @@ struct GraphicsPipelineInfo {
   vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
   bool depthTest = true;
   bool depthWrite = true;
-  bool alphaToCoverage = false;
   uint32_t colorAttachments = 1;
   // The same for all attachments
   vk::PipelineColorBlendAttachmentState blend = opaque();

@@ -134,8 +134,7 @@ vk::raii::Pipeline createGraphicsPipeline(const vk::raii::Device& device,
   vk::PipelineRasterizationStateCreateInfo rasterization;
   rasterization.cullMode = info.cullMode;
   rasterization.lineWidth = 1.f;
-  vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
-  multisample.alphaToCoverageEnable = info.alphaToCoverage;
+  const vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
   const vk::PipelineDepthStencilStateCreateInfo depthStencil(
       {}, info.depthTest, info.depthWrite, vk::CompareOp::eLessOrEqual);
   const std::vector<vk::PipelineColorBlendAttachmentState> blends(

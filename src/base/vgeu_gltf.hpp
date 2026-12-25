@@ -293,6 +293,8 @@ class Model {
   uint32_t getIndexCount() const { return indexBuffer->getInstanceCount(); }
 
   void getSkinMatrices(std::vector<MeshMatricesData>& skinMatricesData) const;
+  // The last one stands for primitives without a material.
+  const std::vector<Material>& getMaterials() const { return materials; }
 
   vk::DescriptorSet getMaterialDescriptor(uint32_t materialIndex = -1) {
     if (materialIndex == -1) {

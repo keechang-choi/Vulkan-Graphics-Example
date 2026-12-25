@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fur.glsl"
+
+// Finds the point of the model under the mouse: every triangle is tested
+// against the ray, atomicMin keeps the nearest one. The floating point numbers
+// are positive, so their bits have the same order as their values.
+
+layout(std430, set = 0, binding = 1) readonly buffer Vertices { Vertex vertices[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Indices { uint indices[]; };
+layout(std430, set = 0, binding = 6) buffer BrushState { Brush brush; };
+
+layout(push_constant) uniform Pass { uint finish; } pass;
+layout(local_size_x = 64) in;
+
+void main() {
+  if (pass.finish == 1) {
+    if (gl_GlobalInvocationID.x > 0) return;
+    // The second pass runs once, when all triangles are done.
+    bool pressed = ubo.mouseOrigin.w > 0.5;
+    bool begins = ubo.mouseDirection.w > 0.5;
+    bool hit = brush.nearest != 0xffffffffu;
+    if (hit) brush.distance = uintBitsToFloat(brush.nearest);
+    // Next to the model the brush goes on in the same distance.
+    bool touches = pressed && (hit || (!begins && brush.center.w > 0.5));
+    vec3 center = ubo.mouseOrigin.xyz + ubo.mouseDirection.xyz * brush.distance;
+    bool moves = touches && brush.center.w > 0.5 && !begins;
+    brush.motion = vec4(moves ? center - brush.center.xyz : vec3(0.0), 0.0);
+    brush.center = vec4(center, touches ? 1.0 : 0.0);
+    brush.nearest = 0xffffffffu;
+    return;
+  }
+
+  uint triangle = gl_GlobalInvocationID.x;
+  if (triangle >= ubo.counts.y || ubo.mouseOrigin.w < 0.5) return;
+  vec3 a = vertices[indices[3 * triangle]].position.xyz;
+  vec3 b = vertices[indices[3 * triangle + 1]].position.xyz;
+  vec3 c = vertices[indices[3 * triangle + 2]].position.xyz;
+  // Moeller-Trumbore: t, u and v from three determinants
+  vec3 e1 = b - a, e2 = c - a, d = ubo.mouseDirection.xyz;
+  vec3 p = cross(d, e2);
+  float determinant = dot(e1, p);
+  if (abs(determinant) < 1e-10) return;
+  vec3 s = (ubo.mouseOrigin.xyz - a) / determinant;
+  float u = dot(s, p);
+  vec3 q = cross(s, e1);
+  float v = dot(d, q);
+  float t = dot(e2, q);
+  if (u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 0.0) return;
+  atomicMin(brush.nearest, floatBitsToUint(t));
+}

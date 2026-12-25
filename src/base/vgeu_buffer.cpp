@@ -94,7 +94,8 @@ VgeuImage::VgeuImage(const vk::raii::Device& device, VmaAllocator allocator,
                      vk::ImageTiling tiling, vk::ImageUsageFlags usage,
                      vk::ImageLayout initialLayout, VmaMemoryUsage memUsage,
                      VmaAllocationCreateFlags allocCreateFlags,
-                     vk::ImageAspectFlags aspectMask, uint32_t mipLevels)
+                     vk::ImageAspectFlags aspectMask, uint32_t mipLevels,
+                     vk::SampleCountFlagBits samples)
     : allocator(allocator), format(format) {
   VkImageCreateInfo vkImageCI{};
   vkImageCI.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -106,7 +107,7 @@ VgeuImage::VgeuImage(const vk::raii::Device& device, VmaAllocator allocator,
   vkImageCI.extent.depth = 1;
   vkImageCI.mipLevels = mipLevels;
   vkImageCI.arrayLayers = 1;
-  vkImageCI.samples = VK_SAMPLE_COUNT_1_BIT;
+  vkImageCI.samples = static_cast<VkSampleCountFlagBits>(samples);
   vkImageCI.tiling = static_cast<VkImageTiling>(tiling);
   vkImageCI.usage = static_cast<VkImageUsageFlags>(usage);
   vkImageCI.sharingMode = VK_SHARING_MODE_EXCLUSIVE;

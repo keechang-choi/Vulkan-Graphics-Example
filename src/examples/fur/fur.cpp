@@ -1,0 +1,980 @@
+#include "fur.hpp"
+
+#include "vgeu_random.hpp"
+
+// std
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <tuple>
+
+namespace vge {
+namespace {
+
+constexpr uint32_t kPoints = 16;    // of a strand, see fur.glsl
+constexpr uint32_t kGuides = 2048;  // strands in the middle of the clumps
+constexpr uint32_t kMaxStrands = 1u << 17;
+constexpr float kTimeStep = 1.f / 120.f;
+constexpr vk::Extent2D kShadowSize{2048, 2048};
+constexpr vk::Format kSceneFormat = vk::Format::eR16G16B16A16Sfloat;
+constexpr vk::Format kShadowFormat = vk::Format::eD32Sfloat;
+
+const char* const kStepNames[] = {
+    "1 shells",     "2 shaded shells",     "3 strands",
+    "4 simulation", "5 light and shadows", "6 clumps, curls, thin tips",
+};
+const std::vector<std::string> kModels{"sphere", "fox", "apple"};
+const std::vector<std::string> kLooks{"soft", "long",     "curly",
+                                      "wet",  "hedgehog", "peach"};
+const std::vector<std::string> kBrushes{"none", "comb", "blow", "trim"};
+
+FurStyle createStyle(const std::string& look) {
+  FurStyle style;
+  if (look == "long") {
+    style.length = 0.55f;
+    style.stiffness = 0.03f;
+    style.gravity = 9.f;
+    style.frizz = 0.03f;
+    style.clump = 0.5f;
+    style.inertia = 0.6f;
+  } else if (look == "curly") {
+    style.length = 0.26f;
+    style.curlRadius = 0.022f;
+    style.curlTurns = 3.f;
+    style.lay = 0.4f;
+    style.clump = 0.55f;
+    style.radius = 0.0013f;
+    style.stiffness = 0.25f;
+  } else if (look == "wet") {
+    style.length = 0.2f;
+    style.clump = 1.f;
+    style.frizz = 0.f;
+    style.lay = 1.6f;
+    style.curlRadius = 0.002f;
+    style.randomLength = 0.15f;
+  } else if (look == "hedgehog") {
+    style.length = 0.32f;
+    style.radius = 0.0045f;
+    style.taper = 1.f;
+    style.randomLength = 0.25f;
+    style.curlRadius = 0.f;
+    style.frizz = 0.f;
+    style.clump = 0.f;
+    style.lay = 0.9f;
+    style.gravity = 0.f;
+    style.stiffness = 0.6f;
+    style.strandCount = 12000;
+  } else if (look == "peach") {
+    style.length = 0.05f;
+    style.radius = 0.0007f;
+    style.clump = 0.f;
+    style.lay = 0.3f;
+    style.stiffness = 0.5f;
+  }
+  return style;
+}
+
+int indexOf(const std::vector<std::string>& names, const std::string& name) {
+  return static_cast<int>(std::find(names.begin(), names.end(), name) -
+                          names.begin());
+}
+
+bool combo(const char* label, const std::vector<std::string>& names,
+           std::string& value) {
+  bool changed = false;
+  if (ImGui::BeginCombo(label, value.c_str())) {
+    for (const std::string& name : names) {
+      if (ImGui::Selectable(name.c_str(), name == value) && name != value) {
+        value = name;
+        changed = true;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  return changed;
+}
+
+}  // namespace
+
+VgeExample::VgeExample() : VgeBase() { title = "Fur Example"; }
+VgeExample::~VgeExample() {}
+
+void VgeExample::setupCommandLineParser(CLI::App& app) {
+  VgeBase::setupCommandLineParser(app);
+  app.add_option("--step", opts.step, "Learning step, see docs/12_fur.md")
+      ->check(CLI::Range(1, static_cast<int>(Step::kCount)))
+      ->capture_default_str();
+  app.add_option("--model", opts.model)
+      ->check(CLI::IsMember(kModels))
+      ->capture_default_str();
+  app.add_option("--look", opts.look, "Preset of the fur parameters")
+      ->check(CLI::IsMember(kLooks))
+      ->capture_default_str();
+  app.add_option("--brush", opts.brush, "Brush that moves by itself")
+      ->check(CLI::IsMember(kBrushes))
+      ->capture_default_str();
+  app.add_option("--animation", opts.animation,
+                 "Of the fox. 0: run, 1: survey, 2: walk, -1: none")
+      ->check(CLI::Range(-1, 2))
+      ->capture_default_str();
+  app.add_option("--shells", opts.shellCount)->check(CLI::Range(1, 128));
+  app.add_option("--light-model", opts.lightModel,
+                 "1: Kajiya-Kay, 2: Marschner")
+      ->check(CLI::Range(1, 2));
+  app.add_option("--shadow", opts.shadow)->check(CLI::Range(0.f, 1.f));
+  app.add_option("--strands", opts.style.strandCount)
+      ->check(CLI::Range(1, int(kMaxStrands)));
+}
+
+void VgeExample::setOptions(const std::optional<Options>& options) {
+  if (options) {
+    opts = *options;
+    return;
+  }
+  const int strandCount = opts.style.strandCount;
+  opts.style = createStyle(opts.look);
+  if (strandCount != FurStyle{}.strandCount)
+    opts.style.strandCount = strandCount;
+}
+
+void VgeExample::initVulkan() {
+  if (opts.model == "fox")
+    camera.setViewTarget(glm::vec3{0.35f, -1.95f, -4.0f},
+                         glm::vec3{0.05f, -0.95f, 0.f});
+  else
+    camera.setViewTarget(glm::vec3{0.f, -2.f, -4.2f},
+                         glm::vec3{0.f, -1.25f, 0.f});
+  camera.setPerspectiveProjection(
+      glm::radians(45.f),
+      static_cast<float>(width) / static_cast<float>(height), 0.1f, 64.f);
+  VgeBase::initVulkan();
+}
+
+void VgeExample::getEnabledFeatures() {
+  // for the textures of the model
+  enabledFeatures.samplerAnisotropy =
+      physicalDevice.getFeatures().samplerAnisotropy;
+}
+
+void VgeExample::prepare() {
+  VgeBase::prepare();
+  loadModel();
+  growRoots();
+  createBuffers();
+  createShadowMap();
+  createSceneTarget();
+  createDescriptors();
+  createPipelines();
+  queryPool = vk::raii::QueryPool(
+      device, vk::QueryPoolCreateInfo({}, vk::QueryType::eTimestamp,
+                                      kTimestamps * MAX_CONCURRENT_FRAMES));
+  prepared = true;
+}
+
+// ---------------------------------------------------------------------------
+// Model and roots
+
+void VgeExample::loadModel() {
+  const bool fox = opts.model == "fox";
+  const std::string path =
+      getAssetsPath() + (fox ? "/models/fox-normal/fox-normal.gltf"
+                         : opts.model == "apple"
+                             ? "/models/apple/food_apple_01_4k.gltf"
+                             : "/models/sphere/smooth_sphere.gltf");
+  vgeu::FileLoadingFlags flags{};
+  if (!fox) flags = vgeu::FileLoadingFlagBits::kPreTransformVertices;
+  model = std::make_unique<vgeu::glTF::Model>(
+      device, globalAllocator->getAllocator(), queue, commandPool,
+      MAX_CONCURRENT_FRAMES);
+  std::vector<vgeu::glTF::Vertex> vertices;
+  model->loadFromFile(path, flags, 1.f, &vertices, &indices);
+
+  // Every model gets the same size. In the files up is +y, here it is -y.
+  glm::vec3 low{std::numeric_limits<float>::max()}, high{-low};
+  for (const auto& vertex : vertices) {
+    low = glm::min(low, glm::vec3(vertex.pos));
+    high = glm::max(high, glm::vec3(vertex.pos));
+  }
+  const glm::vec3 center = 0.5f * (low + high);
+  const float scale = 2.f / (high.y - low.y);
+  const float bottom = fox ? 0.f : -0.25f;
+  modelMatrix = glm::translate(glm::mat4{1.f}, glm::vec3{0.f, bottom, 0.f});
+  modelMatrix = glm::rotate(modelMatrix, glm::radians(fox ? 125.f : 0.f),
+                            glm::vec3{0.f, 1.f, 0.f});
+  modelMatrix = glm::scale(modelMatrix, glm::vec3{scale, -scale, scale});
+  modelMatrix = glm::translate(
+      modelMatrix, glm::vec3{-center.x, -low.y, -center.z + (fox ? 8.f : 0.f)});
+
+  // Low poly models have a normal per triangle: at every edge the shells would
+  // tear apart, and the strands would leave a gap. Vertices in the same place
+  // get the same normal here, the average of their triangles.
+  using Key = std::tuple<int, int, int>;
+  const float grid = 1e4f / (high.y - low.y);
+  const auto keyOf = [&](const glm::vec4& p) {
+    return Key(std::lround(p.x * grid), std::lround(p.y * grid),
+               std::lround(p.z * grid));
+  };
+  std::map<Key, glm::vec3> smoothNormals;
+  for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+    const auto &a = vertices[indices[i]], &b = vertices[indices[i + 1]],
+               &c = vertices[indices[i + 2]];
+    // As long as the area of the triangle: large ones count more.
+    glm::vec3 n =
+        glm::cross(glm::vec3(b.pos - a.pos), glm::vec3(c.pos - a.pos));
+    if (glm::dot(n, glm::vec3(a.normal)) < 0.f) n = -n;
+    for (const auto* vertex : {&a, &b, &c})
+      smoothNormals.try_emplace(keyOf(vertex->pos), 0.f).first->second += n;
+  }
+
+  restVertices.reserve(vertices.size());
+  for (const auto& vertex : vertices) {
+    const glm::vec3 p = vertex.pos;
+    const glm::vec3 n =
+        glm::normalize(smoothNormals.at(keyOf(vertex.pos)) + 1e-12f);
+    // Along the body to the tail and down, or just down
+    glm::vec3 flow =
+        fox ? glm::vec3{0.f, -0.35f, -1.f} : glm::vec3{0.f, -1.f, 0.f};
+    float length = 1.f;
+    if (fox) {
+      // Short at the nose and the ears, and on the legs. Long on the tail.
+      const float face =
+          glm::smoothstep(28.f, 58.f, p.z) * glm::smoothstep(35.f, 48.f, p.y);
+      const float legs = (1.f - glm::smoothstep(20.f, 34.f, p.y)) *
+                         glm::smoothstep(-52.f, -42.f, p.z);
+      const float tail = 1.f - glm::smoothstep(-60.f, -40.f, p.z);
+      length = glm::mix(1.f, 0.16f, face) * glm::mix(1.f, 0.25f, legs) *
+               glm::mix(1.f, 1.35f, tail);
+    }
+    flow -= n * glm::dot(flow, n);
+    RestVertex rest;
+    rest.position = glm::vec4(p, fox ? vertex.pos.w : -1.f);
+    rest.normal = glm::vec4(n, length);
+    rest.flow = glm::vec4(flow, 0.f);
+    rest.joints = vertex.joint0;
+    rest.weights = vertex.weight0;
+    rest.uv = glm::vec4(vertex.uv, 0.f, 0.f);
+    restVertices.push_back(rest);
+  }
+}
+
+// Spreads the strands evenly over the surface, whatever the triangles look
+// like: large triangles get more of them.
+void VgeExample::growRoots() {
+  vgeu::Random random(7);
+  const size_t triangleCount = indices.size() / 3;
+  std::vector<float> areaSum(triangleCount);
+  float total = 0.f;
+  const auto position = [&](size_t index) {
+    return glm::vec3(restVertices[indices[index]].position);
+  };
+  for (size_t t = 0; t < triangleCount; t++) {
+    const glm::vec3 a = position(3 * t);
+    total += 0.5f * glm::length(glm::cross(position(3 * t + 1) - a,
+                                           position(3 * t + 2) - a));
+    areaSum[t] = total;
+  }
+
+  roots.resize(kMaxStrands);
+  std::vector<glm::vec3> places(kMaxStrands), normals(kMaxStrands);
+  for (uint32_t i = 0; i < kMaxStrands; i++) {
+    // The first triangle whose sum of areas is above a random part of all
+    const auto found = std::upper_bound(areaSum.begin(), areaSum.end(),
+                                        random.uniform() * total);
+    const size_t t =
+        std::min<size_t>(found - areaSum.begin(), triangleCount - 1);
+    // Even on a triangle: points in the other half of the parallelogram are
+    // turned back into it.
+    float u = random.uniform(), v = random.uniform();
+    if (u + v > 1.f) {
+      u = 1.f - u;
+      v = 1.f - v;
+    }
+    roots[i] = {static_cast<uint32_t>(t), u,   v, random.uniform(),
+                glm::vec2{0.f},           1.f, i};
+    places[i] = (1.f - u - v) * position(3 * t) + u * position(3 * t + 1) +
+                v * position(3 * t + 2);
+    normals[i] = glm::vec3(restVertices[indices[3 * t]].normal);
+  }
+
+  // The first strands are guides, any others belong to the nearest one. The
+  // guides are sorted by z, so that the search can stop early.
+  std::vector<uint32_t> order(kGuides);
+  std::iota(order.begin(), order.end(), 0u);
+  std::sort(order.begin(), order.end(),
+            [&](uint32_t a, uint32_t b) { return places[a].z < places[b].z; });
+  std::vector<float> zs(kGuides);
+  for (uint32_t i = 0; i < kGuides; i++) zs[i] = places[order[i]].z;
+  for (uint32_t i = kGuides; i < kMaxStrands; i++) {
+    const glm::vec3 p = places[i];
+    float best = std::numeric_limits<float>::max();
+    const int start = static_cast<int>(
+        std::lower_bound(zs.begin(), zs.end(), p.z) - zs.begin());
+    const auto visit = [&](int k) {
+      const float dz = zs[k] - p.z;
+      if (dz * dz > best) return false;
+      const uint32_t guide = order[k];
+      const glm::vec3 d = places[guide] - p;
+      // Not one on the other side of an ear or a leg
+      const float penalty =
+          glm::dot(normals[guide], normals[i]) < 0.3f ? 1e6f : 1.f;
+      const float distance = glm::dot(d, d) * penalty;
+      if (distance < best) {
+        best = distance;
+        roots[i].clump = guide;
+      }
+      return true;
+    };
+    for (int k = start; k < static_cast<int>(kGuides) && visit(k); k++) {
+    }
+    for (int k = start - 1; k >= 0 && visit(k); k--) {
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Resources
+
+void VgeExample::createBuffers() {
+  const VmaAllocator allocator = globalAllocator->getAllocator();
+  const auto storage = vk::BufferUsageFlagBits::eStorageBuffer;
+  const auto upload = [&](const auto& data) {
+    return vgeu::createDeviceBuffer(device, allocator, queue, commandPool,
+                                    data.data(), data.size() * sizeof(data[0]),
+                                    storage);
+  };
+  restVertexBuffer = upload(restVertices);
+  indexBuffer = upload(indices);
+  rootBuffer = upload(roots);
+  constexpr vk::DeviceSize kVertexSize = 5 * sizeof(glm::vec4);
+  vertexBuffer = vgeu::createDeviceBuffer(
+      allocator, restVertices.size() * kVertexSize, storage);
+  const vk::DeviceSize points =
+      vk::DeviceSize{kMaxStrands} * kPoints * sizeof(glm::vec4);
+  positionBuffer = vgeu::createDeviceBuffer(allocator, points, storage);
+  previousBuffer = vgeu::createDeviceBuffer(allocator, points, storage);
+  // center, motion, distance, nearest (all bits set: nothing found)
+  std::array<uint32_t, 12> brush{};
+  brush[9] = 0xffffffffu;
+  brushBuffer = upload(brush);
+  for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
+    uniformBuffers.push_back(vgeu::createMappedBuffer(
+        allocator, sizeof(FurUbo), vk::BufferUsageFlagBits::eUniformBuffer));
+    skinBuffers.push_back(
+        vgeu::createMappedBuffer(allocator, sizeof(SkinData), storage));
+  }
+}
+
+void VgeExample::createShadowMap() {
+  shadowMap = std::make_unique<vgeu::VgeuImage>(
+      device, globalAllocator->getAllocator(), kShadowFormat, kShadowSize,
+      vk::ImageTiling::eOptimal,
+      vk::ImageUsageFlagBits::eDepthStencilAttachment |
+          vk::ImageUsageFlagBits::eSampled,
+      vk::ImageLayout::eUndefined, VMA_MEMORY_USAGE_AUTO,
+      VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+      vk::ImageAspectFlagBits::eDepth, 1);
+  const vk::AttachmentDescription attachment(
+      {}, kShadowFormat, vk::SampleCountFlagBits::e1,
+      vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eStore,
+      vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
+      vk::ImageLayout::eUndefined, vk::ImageLayout::eShaderReadOnlyOptimal);
+  const vk::AttachmentReference depth(
+      0, vk::ImageLayout::eDepthStencilAttachmentOptimal);
+  // Not all in one constructor call: with only {} before it, the compiler takes
+  // &depth for the color attachments, and there would be no depth buffer.
+  vk::SubpassDescription subpass;
+  subpass.pDepthStencilAttachment = &depth;
+  const auto depthStages = vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                           vk::PipelineStageFlagBits::eLateFragmentTests;
+  // Not before the last frame has read the map, and read it only when it is
+  // complete
+  const std::array<vk::SubpassDependency, 2> dependencies{
+      vk::SubpassDependency(VK_SUBPASS_EXTERNAL, 0,
+                            vk::PipelineStageFlagBits::eFragmentShader,
+                            depthStages, vk::AccessFlagBits::eShaderRead,
+                            vk::AccessFlagBits::eDepthStencilAttachmentWrite),
+      vk::SubpassDependency(0, VK_SUBPASS_EXTERNAL, depthStages,
+                            vk::PipelineStageFlagBits::eFragmentShader,
+                            vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+                            vk::AccessFlagBits::eShaderRead)};
+  shadowPass = vk::raii::RenderPass(
+      device, vk::RenderPassCreateInfo({}, attachment, subpass, dependencies));
+  shadowFramebuffer = vk::raii::Framebuffer(
+      device,
+      vk::FramebufferCreateInfo({}, *shadowPass, *shadowMap->getImageView(),
+                                kShadowSize.width, kShadowSize.height, 1));
+  vk::SamplerCreateInfo samplerCI;
+  samplerCI.addressModeU = vk::SamplerAddressMode::eClampToEdge;
+  samplerCI.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+  shadowSampler = vk::raii::Sampler(device, samplerCI);
+  sceneSampler = vk::raii::Sampler(device, samplerCI);
+}
+
+void VgeExample::createSceneTarget() {
+  const vk::Extent2D extent = swapChainData->swapChainExtent;
+  const auto samples = vk::SampleCountFlagBits::e4;
+  const auto create = [&](vk::Format format, vk::ImageUsageFlags usage,
+                          vk::ImageAspectFlags aspect,
+                          vk::SampleCountFlagBits count) {
+    return std::make_unique<vgeu::VgeuImage>(
+        device, globalAllocator->getAllocator(), format, extent,
+        vk::ImageTiling::eOptimal, usage, vk::ImageLayout::eUndefined,
+        VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+        aspect, 1, count);
+  };
+  sceneColor = create(kSceneFormat, vk::ImageUsageFlagBits::eColorAttachment,
+                      vk::ImageAspectFlagBits::eColor, samples);
+  sceneDepth =
+      create(kShadowFormat, vk::ImageUsageFlagBits::eDepthStencilAttachment,
+             vk::ImageAspectFlagBits::eDepth, samples);
+  sceneResolved =
+      create(kSceneFormat,
+             vk::ImageUsageFlagBits::eColorAttachment |
+                 vk::ImageUsageFlagBits::eSampled,
+             vk::ImageAspectFlagBits::eColor, vk::SampleCountFlagBits::e1);
+
+  if (!*scenePass) {
+    const auto dontCare = vk::AttachmentLoadOp::eDontCare;
+    const std::array<vk::AttachmentDescription, 3> attachments{
+        vk::AttachmentDescription(
+            {}, kSceneFormat, samples, vk::AttachmentLoadOp::eClear,
+            vk::AttachmentStoreOp::eDontCare, dontCare,
+            vk::AttachmentStoreOp::eDontCare, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eColorAttachmentOptimal),
+        vk::AttachmentDescription(
+            {}, kShadowFormat, samples, vk::AttachmentLoadOp::eClear,
+            vk::AttachmentStoreOp::eDontCare, dontCare,
+            vk::AttachmentStoreOp::eDontCare, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eDepthStencilAttachmentOptimal),
+        vk::AttachmentDescription({}, kSceneFormat, vk::SampleCountFlagBits::e1,
+                                  dontCare, vk::AttachmentStoreOp::eStore,
+                                  dontCare, vk::AttachmentStoreOp::eDontCare,
+                                  vk::ImageLayout::eUndefined,
+                                  vk::ImageLayout::eShaderReadOnlyOptimal)};
+    const vk::AttachmentReference color(
+        0, vk::ImageLayout::eColorAttachmentOptimal);
+    const vk::AttachmentReference depth(
+        1, vk::ImageLayout::eDepthStencilAttachmentOptimal);
+    const vk::AttachmentReference resolve(
+        2, vk::ImageLayout::eColorAttachmentOptimal);
+    const vk::SubpassDescription subpass({}, vk::PipelineBindPoint::eGraphics,
+                                         {}, color, resolve, &depth);
+    const auto output = vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                        vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                        vk::PipelineStageFlagBits::eLateFragmentTests;
+    const auto writes = vk::AccessFlagBits::eColorAttachmentWrite |
+                        vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+    const std::array<vk::SubpassDependency, 2> dependencies{
+        vk::SubpassDependency(
+            VK_SUBPASS_EXTERNAL, 0,
+            output | vk::PipelineStageFlagBits::eFragmentShader, output, writes,
+            writes | vk::AccessFlagBits::eDepthStencilAttachmentRead),
+        vk::SubpassDependency(0, VK_SUBPASS_EXTERNAL, output,
+                              vk::PipelineStageFlagBits::eFragmentShader,
+                              writes, vk::AccessFlagBits::eShaderRead)};
+    scenePass = vk::raii::RenderPass(
+        device,
+        vk::RenderPassCreateInfo({}, attachments, subpass, dependencies));
+  }
+  const std::array<vk::ImageView, 3> views{*sceneColor->getImageView(),
+                                           *sceneDepth->getImageView(),
+                                           *sceneResolved->getImageView()};
+  sceneFramebuffer = vk::raii::Framebuffer(
+      device, vk::FramebufferCreateInfo({}, *scenePass, views, extent.width,
+                                        extent.height, 1));
+}
+
+void VgeExample::createDescriptors() {
+  using Type = vk::DescriptorType;
+  const auto all = vk::ShaderStageFlagBits::eCompute |
+                   vk::ShaderStageFlagBits::eVertex |
+                   vk::ShaderStageFlagBits::eFragment;
+  // The numbers of the bindings in the shaders
+  descriptors = std::make_unique<vgeu::DescriptorTable>(
+      device,
+      std::vector<vgeu::Binding>{{Type::eUniformBuffer, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eCombinedImageSampler, all},
+                                 {Type::eCombinedImageSampler, all},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eStorageBuffer, all}},
+      MAX_CONCURRENT_FRAMES);
+  for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
+    descriptors->write(i, 0, uniformBuffers[i]->descriptorInfo());
+    descriptors->write(i, 10, skinBuffers[i]->descriptorInfo());
+  }
+  descriptors->writeAll(1, vertexBuffer->descriptorInfo());
+  descriptors->writeAll(2, indexBuffer->descriptorInfo());
+  descriptors->writeAll(3, rootBuffer->descriptorInfo());
+  descriptors->writeAll(4, positionBuffer->descriptorInfo());
+  descriptors->writeAll(5, previousBuffer->descriptorInfo());
+  descriptors->writeAll(6, brushBuffer->descriptorInfo());
+  descriptors->writeAll(
+      7, model->getMaterials().front().baseColorTexture->descriptorInfo);
+  descriptors->writeAll(
+      8, shadowMap->descriptorImageInfo(
+             *shadowSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
+  descriptors->writeAll(9, restVertexBuffer->descriptorInfo());
+
+  compositeDescriptors = std::make_unique<vgeu::DescriptorTable>(
+      device,
+      std::vector<vgeu::Binding>{
+          {Type::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment}},
+      1);
+  windowResized();
+}
+
+void VgeExample::createPipelines() {
+  const std::string shaders = getShadersPath() + "/fur/";
+  // The only push constant is a flag: 1 in the shadow pass, or in the second
+  // pass of pick.comp.
+  pipelineLayout = vgeu::createPipelineLayout(
+      device, {descriptors->layout()},
+      {{vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute, 0,
+        sizeof(uint32_t)}});
+  compositeLayout =
+      vgeu::createPipelineLayout(device, {compositeDescriptors->layout()});
+
+  const auto compute = [&](const char* name) {
+    return vgeu::createComputePipeline(device, pipelineCache, shaders + name,
+                                       *pipelineLayout);
+  };
+  pipelines.skin = compute("skin.comp.spv");
+  pipelines.pick = compute("pick.comp.spv");
+  pipelines.simulate = compute("strand_sim.comp.spv");
+
+  vgeu::GraphicsPipelineInfo info;
+  info.layout = *pipelineLayout;
+  info.renderPass = *scenePass;
+  info.samples = vk::SampleCountFlagBits::e4;
+  const auto graphics = [&](const char* vert, const char* frag) {
+    info.vertexShader = shaders + vert;
+    info.fragmentShader = frag ? shaders + frag : "";
+    return vgeu::createGraphicsPipeline(device, pipelineCache, info);
+  };
+  pipelines.body = graphics("body.vert.spv", "body.frag.spv");
+  pipelines.shell = graphics("shell.vert.spv", "shell.frag.spv");
+  info.topology = vk::PrimitiveTopology::eTriangleStrip;
+  pipelines.ground = graphics("ground.vert.spv", "ground.frag.spv");
+  info.topology = vk::PrimitiveTopology::eTriangleList;
+  pipelines.strand = graphics("strand.vert.spv", "strand.frag.spv");
+
+  info.samples = vk::SampleCountFlagBits::e1;
+  info.renderPass = *shadowPass;
+  info.colorAttachments = 0;
+  pipelines.bodyShadow = graphics("body.vert.spv", nullptr);
+  pipelines.strandShadow = graphics("strand.vert.spv", nullptr);
+
+  info.colorAttachments = 1;
+  info.renderPass = *renderPass;
+  info.layout = *compositeLayout;
+  info.depthTest = info.depthWrite = false;
+  pipelines.composite = graphics("composite.vert.spv", "composite.frag.spv");
+}
+
+void VgeExample::viewChanged() {
+  camera.setAspectRatio(static_cast<float>(width) / static_cast<float>(height));
+}
+
+void VgeExample::windowResized() {
+  if (prepared || resized) createSceneTarget();
+  compositeDescriptors->writeAll(
+      0, sceneResolved->descriptorImageInfo(
+             *sceneSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+
+void VgeExample::updateMouse() {
+  bool pressed = false;
+  if (opts.brush != "none") {
+    pressed = time > 0.3f;
+    brushMode = indexOf(kBrushes, opts.brush);
+    brushPosition = glm::vec2{width * (0.5f + 0.16f * std::sin(time * 2.5f)),
+                              height * 0.45f};
+  } else if (!ImGui::GetIO().WantCaptureMouse || brushPressed) {
+    pressed = mouseData.left || mouseData.right || mouseData.middle;
+    if (pressed) {
+      brushMode = mouseData.right ? 2 : mouseData.middle ? 3 : opts.leftButton;
+      brushPosition = mouseData.mousePos;
+    }
+  }
+  if (opts.step < static_cast<int>(Step::kSimulation)) pressed = false;
+  if (pressed && !brushPressed) brushBegins = true;
+  brushPressed = pressed;
+}
+
+void VgeExample::updateUniforms() {
+  const FurStyle& style = opts.style;
+  const Step step = static_cast<Step>(opts.step);
+  const bool styled = step >= Step::kStyle;
+
+  ubo.projection = camera.getProjection();
+  ubo.view = camera.getView();
+  ubo.cameraPosition = glm::vec4(camera.getPosition(), time);
+
+  const float angle = glm::radians(opts.lightAngle);
+  const glm::vec3 light =
+      glm::normalize(glm::vec3{std::sin(angle), -0.95f, -std::cos(angle)});
+  ubo.lightDirection = glm::vec4(light, opts.lightIntensity);
+  // A camera for the light, just large enough for the model
+  const glm::vec3 center{0.f, -1.1f, 0.f};
+  const float radius = 2.7f;
+  const glm::vec3 forward = -light;
+  const glm::vec3 right =
+      glm::normalize(glm::cross(forward, glm::vec3{0.f, 1.f, 0.f}));
+  const glm::vec3 up = glm::cross(forward, right);
+  glm::mat4 lightMatrix{1.f};
+  const glm::vec3 origin = center - forward * radius;
+  for (int i = 0; i < 3; i++) {
+    lightMatrix[i][0] = right[i] / radius;
+    lightMatrix[i][1] = up[i] / radius;
+    lightMatrix[i][2] = forward[i] / (2.f * radius);
+  }
+  lightMatrix[3] = glm::vec4(-glm::dot(right, origin) / radius,
+                             -glm::dot(up, origin) / radius,
+                             -glm::dot(forward, origin) / (2.f * radius), 1.f);
+  ubo.lightViewProjection = lightMatrix;
+
+  const bool texture = opts.model != "sphere";
+  ubo.rootColor = glm::vec4(opts.rootColor, texture ? opts.textureAmount : 0.f);
+  ubo.tipColor = glm::vec4(
+      opts.tipColor, step >= Step::kShadedShells ? opts.randomColor : 0.f);
+  ubo.strand = glm::vec4(style.length, style.radius, styled ? style.taper : 0.f,
+                         step == Step::kShells ? 0.f : style.randomLength);
+  ubo.style = styled ? glm::vec4(style.curlRadius, style.curlTurns, style.frizz,
+                                 style.clump)
+                     : glm::vec4(0.f);
+  ubo.physics =
+      glm::vec4(style.gravity, style.stiffness, style.damping, style.inertia);
+  ubo.wind = glm::vec4(opts.wind, opts.gusts);
+  ubo.brush = glm::vec4(opts.brushRadius, opts.brushStrength, brushMode,
+                        opts.trimLength);
+  // Shells get their own cheap shadow, only strands are in the shadow map.
+  const bool hairLight = step >= Step::kHairLight;
+  ubo.shading = glm::vec4(hairLight                     ? opts.lightModel
+                          : step == Step::kShadedShells ? 1
+                                                        : 0,
+                          hairLight ? opts.shadow : 0.f, opts.roughness,
+                          styled && opts.fadeThin ? 1.f : 0.f);
+  ubo.shell = glm::vec4(opts.shellCount, opts.shellDensity, opts.shellThickness,
+                        step == Step::kShells ? 0.f : 1.f);
+  ubo.lay = glm::vec4(step == Step::kShells ? 0.f : style.lay, 0.f, 0.f, 0.f);
+
+  const glm::vec2 ndc = 2.f * brushPosition / glm::vec2(width, height) - 1.f;
+  const glm::vec3 direction = glm::mat3(camera.getInverseView()) *
+                              glm::vec3{ndc.x / ubo.projection[0][0],
+                                        ndc.y / ubo.projection[1][1], 1.f};
+  ubo.mouseOrigin = glm::vec4(camera.getPosition(), brushPressed ? 1.f : 0.f);
+  ubo.mouseDirection =
+      glm::vec4(glm::normalize(direction), brushBegins ? 1.f : 0.f);
+  ubo.step =
+      glm::vec4(kTimeStep, resetStrands ? 1.f : 0.f, static_cast<float>(height),
+                step >= Step::kSimulation ? 1.f : 0.f);
+  ubo.counts = glm::uvec4(style.strandCount, indices.size() / 3,
+                          restVertices.size(), substeps);
+  std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &ubo,
+              sizeof(ubo));
+
+  SkinData skin;
+  skin.model = modelMatrix;
+  if (opts.model == "fox") {
+    model->updateAnimation(currentFrameIndex, opts.animation, animationTime,
+                           true);
+    std::vector<vgeu::glTF::MeshMatricesData> matrices;
+    model->getSkinMatrices(matrices);
+    skin.mesh = matrices.front();
+  }
+  std::memcpy(skinBuffers[currentFrameIndex]->getMappedData(), &skin,
+              sizeof(skin));
+}
+
+void VgeExample::render() {
+  if (!prepared) return;
+  const vk::Result result =
+      device.waitForFences(*waitFences[currentFrameIndex], VK_TRUE,
+                           std::numeric_limits<uint64_t>::max());
+  assert(result != vk::Result::eTimeout && "Timed out: waitFence");
+  device.resetFences(*waitFences[currentFrameIndex]);
+  prepareFrame();
+
+  // The fence says that the last times of this frame index are ready.
+  if (drawnFrames >= MAX_CONCURRENT_FRAMES) {
+    const auto stamps = queryPool
+                            .getResults<uint64_t>(
+                                currentFrameIndex * kTimestamps, kTimestamps,
+                                kTimestamps * sizeof(uint64_t),
+                                sizeof(uint64_t), vk::QueryResultFlagBits::e64)
+                            .second;
+    const float period =
+        physicalDevice.getProperties().limits.timestampPeriod * 1e-6f;
+    for (size_t i = 0; i < gpuTimes.size(); i++) {
+      const float ms = static_cast<float>(stamps[i + 1] - stamps[i]) * period;
+      gpuTimes[i] += (ms - gpuTimes[i]) * (drawnFrames < 10 ? 1.f : 0.05f);
+    }
+  }
+  drawnFrames++;
+
+  // The simulation has its own time step, whatever the frame rate is. Frames
+  // without a step draw the last state again.
+  if (!paused) stepRest += std::min(frameTimer, 0.05f);
+  substeps = static_cast<uint32_t>(stepRest / kTimeStep + 0.001f);
+  stepRest = std::max(stepRest - substeps * kTimeStep, 0.f);
+  if (opts.animation >= 0) animationTime += substeps * kTimeStep;
+  time += substeps * kTimeStep;
+
+  updateMouse();
+  if (resetRoots) {
+    device.waitIdle();
+    rootBuffer = vgeu::createDeviceBuffer(
+        device, globalAllocator->getAllocator(), queue, commandPool,
+        roots.data(), roots.size() * sizeof(Root),
+        vk::BufferUsageFlagBits::eStorageBuffer);
+    descriptors->writeAll(3, rootBuffer->descriptorInfo());
+    resetRoots = false;
+  }
+  updateUniforms();
+  recordCommands();
+
+  const vk::PipelineStageFlags waitStage =
+      vk::PipelineStageFlagBits::eColorAttachmentOutput;
+  queue.submit(vk::SubmitInfo(*presentCompleteSemaphores[currentFrameIndex],
+                              waitStage, *drawCmdBuffers[currentFrameIndex],
+                              *renderCompleteSemaphores[currentFrameIndex]),
+               *waitFences[currentFrameIndex]);
+  submitFrame();
+}
+
+void VgeExample::recordCommands() {
+  const vk::raii::CommandBuffer& cmd = drawCmdBuffers[currentFrameIndex];
+  const uint32_t firstQuery = currentFrameIndex * kTimestamps;
+  cmd.begin({});
+  cmd.resetQueryPool(*queryPool, firstQuery, kTimestamps);
+  cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *queryPool,
+                     firstQuery);
+  for (const auto point :
+       {vk::PipelineBindPoint::eCompute, vk::PipelineBindPoint::eGraphics}) {
+    cmd.bindDescriptorSets(point, *pipelineLayout, 0,
+                           (*descriptors)[currentFrameIndex], nullptr);
+  }
+
+  if (substeps > 0 || resetStrands) {
+    recordSimulation(cmd);
+    resetStrands = false;
+    brushBegins = false;
+  }
+  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
+                     firstQuery + 1);
+  recordShadow(cmd);
+  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
+                     firstQuery + 2);
+  recordScene(cmd);
+  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
+                     firstQuery + 3);
+
+  std::array<vk::ClearValue, 2> clearValues;
+  clearValues[1].depthStencil = vk::ClearDepthStencilValue(1.f, 0);
+  cmd.beginRenderPass(
+      vk::RenderPassBeginInfo(
+          *renderPass, *frameBuffers[currentImageIndex],
+          vk::Rect2D({0, 0}, swapChainData->swapChainExtent), clearValues),
+      vk::SubpassContents::eInline);
+  vgeu::setFullViewport(cmd, swapChainData->swapChainExtent);
+  cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.composite);
+  cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *compositeLayout, 0,
+                         (*compositeDescriptors)[0], nullptr);
+  cmd.draw(3, 1, 0, 0);
+  drawUI(cmd);
+  cmd.endRenderPass();
+  cmd.end();
+}
+
+void VgeExample::recordSimulation(const vk::raii::CommandBuffer& cmd) {
+  const auto compute = vk::PipelineStageFlagBits::eComputeShader;
+  const auto read = vk::AccessFlagBits::eShaderRead;
+  const auto write = vk::AccessFlagBits::eShaderWrite;
+  const auto drawing = vk::PipelineStageFlagBits::eVertexShader |
+                       vk::PipelineStageFlagBits::eFragmentShader;
+  const auto groups = [](size_t count) {
+    return static_cast<uint32_t>((count + 63) / 64);
+  };
+  const auto dispatch = [&](const vk::raii::Pipeline& pipeline, size_t count) {
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline);
+    cmd.dispatch(groups(count), 1, 1);
+    vgeu::memoryBarrier(cmd, compute, write, compute, read | write);
+  };
+  const auto flag = [&](uint32_t value) {
+    cmd.pushConstants<uint32_t>(
+        *pipelineLayout,
+        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute, 0,
+        value);
+  };
+
+  // The frame before this one may still be drawing from the same buffers.
+  vgeu::memoryBarrier(cmd, drawing | compute, write, compute, read | write);
+  flag(0);
+  dispatch(pipelines.skin, restVertices.size());
+  if (drawsStrands()) {
+    dispatch(pipelines.pick, indices.size() / 3);
+    flag(1);
+    dispatch(pipelines.pick, 1);
+    dispatch(pipelines.simulate, opts.style.strandCount);
+  }
+  vgeu::memoryBarrier(cmd, compute, write, drawing, read);
+}
+
+void VgeExample::recordShadow(const vk::raii::CommandBuffer& cmd) {
+  const vk::ClearValue clear(vk::ClearDepthStencilValue(1.f, 0));
+  cmd.beginRenderPass(
+      vk::RenderPassBeginInfo(*shadowPass, *shadowFramebuffer,
+                              vk::Rect2D({0, 0}, kShadowSize), clear),
+      vk::SubpassContents::eInline);
+  vgeu::setFullViewport(cmd, kShadowSize);
+  cmd.pushConstants<uint32_t>(
+      *pipelineLayout,
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute, 0,
+      1u);
+  if (ubo.shading.y > 0.f) {
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.bodyShadow);
+    cmd.draw(static_cast<uint32_t>(indices.size()), 1, 0, 0);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.strandShadow);
+    cmd.draw(6 * (kPoints - 1), opts.style.strandCount, 0, 0);
+  }
+  cmd.endRenderPass();
+}
+
+void VgeExample::recordScene(const vk::raii::CommandBuffer& cmd) {
+  std::array<vk::ClearValue, 3> clearValues;
+  clearValues[0].color = vk::ClearColorValue(0.30f, 0.33f, 0.38f, 1.f);
+  clearValues[1].depthStencil = vk::ClearDepthStencilValue(1.f, 0);
+  cmd.beginRenderPass(
+      vk::RenderPassBeginInfo(
+          *scenePass, *sceneFramebuffer,
+          vk::Rect2D({0, 0}, swapChainData->swapChainExtent), clearValues),
+      vk::SubpassContents::eInline);
+  vgeu::setFullViewport(cmd, swapChainData->swapChainExtent);
+  cmd.pushConstants<uint32_t>(
+      *pipelineLayout,
+      vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute, 0,
+      0u);
+  const uint32_t indexCount = static_cast<uint32_t>(indices.size());
+  cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.ground);
+  cmd.draw(4, 1, 0, 0);
+  cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.body);
+  cmd.draw(indexCount, 1, 0, 0);
+  if (drawsStrands()) {
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.strand);
+    cmd.draw(6 * (kPoints - 1), opts.style.strandCount, 0, 0);
+  } else {
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.shell);
+    cmd.draw(indexCount, opts.shellCount, 0, 0);
+  }
+  cmd.endRenderPass();
+}
+
+void VgeExample::renderLoopEnding() {
+  if (maxFrames) {
+    std::cout << "GPU: simulation " << gpuTimes[0] << " ms, shadow map "
+              << gpuTimes[1] << " ms, scene " << gpuTimes[2] << " ms"
+              << std::endl;
+  }
+}
+
+void VgeExample::onUpdateUIOverlay() {
+  ImGui::SetWindowSize(ImVec2(400.f, 760.f), ImGuiCond_FirstUseEver);
+  FurStyle& style = opts.style;
+  int stepIndex = opts.step - 1;
+  if (ImGui::Combo("step", &stepIndex, kStepNames,
+                   static_cast<int>(Step::kCount))) {
+    opts.step = stepIndex + 1;
+    resetStrands = true;
+  }
+  if (combo("model", kModels, opts.model)) restart = true;
+  if (combo("look", kLooks, opts.look)) {
+    style = createStyle(opts.look);
+    resetStrands = true;
+  }
+  if (opts.model == "fox") {
+    int animation = opts.animation + 1;
+    if (ImGui::Combo("animation", &animation, "none\0run\0survey\0walk\0"))
+      opts.animation = animation - 1;
+  }
+  ImGui::Text("GPU: simulation %.2f, shadow %.2f, scene %.2f ms", gpuTimes[0],
+              gpuTimes[1], gpuTimes[2]);
+
+  const Step step = static_cast<Step>(opts.step);
+  if (step >= Step::kSimulation &&
+      ImGui::CollapsingHeader("mouse", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::TextUnformatted("right: blow, middle: trim, left:");
+    ImGui::RadioButton("comb", &opts.leftButton, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("blow", &opts.leftButton, 2);
+    ImGui::SameLine();
+    ImGui::RadioButton("trim", &opts.leftButton, 3);
+    ImGui::SliderFloat("brush size", &opts.brushRadius, 0.05f, 1.f);
+    ImGui::SliderFloat("brush strength", &opts.brushStrength, 0.1f, 3.f);
+    ImGui::SliderFloat("trim to", &opts.trimLength, 0.02f, 1.f);
+    if (ImGui::Button("grow back")) resetRoots = true;
+  }
+  if (step < Step::kStrands) {
+    ImGui::SliderInt("shells", &opts.shellCount, 1, 128);
+    ImGui::SliderFloat("density", &opts.shellDensity, 5.f, 80.f);
+    ImGui::SliderFloat("thickness", &opts.shellThickness, 0.05f, 0.7f);
+  } else {
+    ImGui::SliderInt("strands", &style.strandCount, 1000, kMaxStrands);
+    ImGui::SliderFloat("radius", &style.radius, 0.0003f, 0.01f, "%.4f");
+  }
+  if (ImGui::CollapsingHeader("shape", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::SliderFloat("length", &style.length, 0.02f, 1.f);
+    ImGui::SliderFloat("random length", &style.randomLength, 0.f, 1.f);
+    ImGui::SliderFloat("lies flat", &style.lay, 0.f, 3.f);
+    if (step >= Step::kStyle) {
+      ImGui::SliderFloat("clumps", &style.clump, 0.f, 1.f);
+      ImGui::SliderFloat("curl radius", &style.curlRadius, 0.f, 0.06f);
+      ImGui::SliderFloat("curl turns", &style.curlTurns, 0.f, 6.f);
+      ImGui::SliderFloat("frizz", &style.frizz, 0.f, 0.4f);
+      ImGui::SliderFloat("thin tips", &style.taper, 0.f, 1.f);
+      ImGui::Checkbox("fade strands thinner than a pixel", &opts.fadeThin);
+    }
+  }
+  if (step >= Step::kShadedShells && ImGui::CollapsingHeader("movement")) {
+    ImGui::SliderFloat("gravity", &style.gravity, 0.f, 20.f);
+    ImGui::SliderFloat("stiffness", &style.stiffness, 0.f, 0.9f);
+    ImGui::SliderFloat("damping", &style.damping, 0.f, 0.5f);
+    ImGui::SliderFloat("inertia", &style.inertia, 0.f, 1.f);
+    ImGui::SliderFloat3("wind", &opts.wind.x, -20.f, 20.f, "%.0f");
+    ImGui::SliderFloat("gusts", &opts.gusts, 0.f, 3.f);
+  }
+  if (step >= Step::kShadedShells && ImGui::CollapsingHeader("light")) {
+    if (step >= Step::kHairLight) {
+      ImGui::RadioButton("Kajiya-Kay", &opts.lightModel, 1);
+      ImGui::SameLine();
+      ImGui::RadioButton("Marschner", &opts.lightModel, 2);
+      ImGui::SliderFloat("shadow", &opts.shadow, 0.f, 1.f);
+    }
+    ImGui::SliderFloat("roughness", &opts.roughness, 0.05f, 1.f);
+    ImGui::SliderFloat("light angle", &opts.lightAngle, -180.f, 180.f, "%.0f");
+    ImGui::SliderFloat("light", &opts.lightIntensity, 0.f, 5.f);
+  }
+  if (ImGui::CollapsingHeader("color")) {
+    ImGui::ColorEdit3("root", &opts.rootColor.x);
+    ImGui::ColorEdit3("tip", &opts.tipColor.x);
+    if (opts.model != "sphere")
+      ImGui::SliderFloat("texture", &opts.textureAmount, 0.f, 1.f);
+    ImGui::SliderFloat("random", &opts.randomColor, 0.f, 1.f);
+  }
+}
+
+}  // namespace vge
+
+VULKAN_EXAMPLE_MAIN()

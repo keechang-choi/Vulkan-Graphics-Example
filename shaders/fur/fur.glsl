@@ -1,0 +1,68 @@
+// Shared by all shaders of the fur example. The structures match fur.hpp.
+
+const int kPoints = 16;     // of a strand, the first one is the root
+const uint kGuides = 2048;  // the first strands are the middle of the clumps
+
+struct Vertex {       // of the animated mesh
+  vec4 position;      // w: fur length factor
+  vec4 normal;
+  vec4 flow;          // where the fur lies, tangential to the surface
+  vec4 restPosition;  // of the resting pose, moves with the skin
+  vec4 uv;
+};
+
+struct Root {         // where a strand grows
+  uint triangle;
+  float u, v;         // place on the triangle
+  float random;       // 0..1
+  vec2 comb;          // lean along the tangent and bitangent, set with the brush
+  float cut;          // remaining part of the length, 1: uncut
+  uint clump;         // the guide strand of this one
+};
+
+struct Brush {        // where the mouse touches the fur, written by pick.comp
+  vec4 center;        // w: 1 if it does
+  vec4 motion;        // since the last frame
+  float distance;     // along the ray of the mouse
+  uint nearest;       // the same as bits, for atomicMin
+  float pad0, pad1;
+};
+
+layout(std140, set = 0, binding = 0) uniform FurUbo {
+  mat4 projection;
+  mat4 view;
+  mat4 lightViewProjection;
+  vec4 cameraPosition;  // w: time in s
+  vec4 lightDirection;  // towards the light, w: intensity
+  vec4 rootColor;       // w: amount of the texture of the model
+  vec4 tipColor;        // w: random difference between strands
+  vec4 strand;          // length, radius, taper, random length
+  vec4 style;           // curl radius, curl turns, frizz, clumping
+  vec4 physics;         // gravity, stiffness, damping, inertia
+  vec4 wind;            // xyz: acceleration, w: gusts
+  vec4 brush;           // radius, strength, mode, trimmed length
+  vec4 shading;         // light model, shadow, roughness, fade thin strands
+  vec4 shell;           // layers, cells per unit, thickness, shell shading
+  vec4 mouseOrigin;     // ray through the mouse, w: 1 if a button is pressed
+  vec4 mouseDirection;  // w: 1 if it was pressed right now
+  vec4 step;            // time step, reset, viewport height, simulate
+  uvec4 counts;         // strands, triangles, vertices, substeps
+  vec4 lay;             // how flat the fur lies
+} ubo;
+
+const float kBrushComb = 1.0;
+const float kBrushBlow = 2.0;
+const float kBrushTrim = 3.0;
+
+// One value in 0..1 from three
+float hash13(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+
+vec3 hash33(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.xxy + p.yxx) * p.zyx);
+}

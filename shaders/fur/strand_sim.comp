@@ -1,0 +1,152 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fur.glsl"
+
+// One invocation simulates one strand, a chain of points: strands do not touch
+// each other, so nothing has to be shared between invocations.
+
+layout(std430, set = 0, binding = 1) readonly buffer Vertices { Vertex vertices[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Indices { uint indices[]; };
+layout(std430, set = 0, binding = 3) buffer Roots { Root roots[]; };
+layout(std430, set = 0, binding = 4) buffer Positions { vec4 positions[]; };  // w: random
+layout(std430, set = 0, binding = 5) buffer Previous { vec4 previous[]; };
+layout(std430, set = 0, binding = 6) readonly buffer BrushState { Brush brush; };
+
+layout(local_size_x = 64) in;
+
+// The strand without any forces: straight along direction, plus curls and frizz
+vec3 restPoint(vec3 root, vec3 direction, vec3 side, vec3 side2, float len,
+               int i, float random) {
+  float s = float(i) / float(kPoints - 1);
+  vec3 p = root + direction * len * s;
+  float grow = smoothstep(0.0, 0.35, s);  // none at the skin
+  float angle = 6.2831853 * (ubo.style.y * s + random);
+  p += ubo.style.x * grow * (side * cos(angle) + side2 * sin(angle));
+  vec3 noise = hash33(vec3(random * 917.0, float(i) * 3.1, random * 131.0)) - 0.5;
+  p += ubo.style.z * len * grow * noise;
+  return p;
+}
+
+void main() {
+  uint id = gl_GlobalInvocationID.x;
+  if (id >= ubo.counts.x) return;
+  Root root = roots[id];
+
+  // Where the skin has moved to
+  Vertex a = vertices[indices[3 * root.triangle]];
+  Vertex b = vertices[indices[3 * root.triangle + 1]];
+  Vertex c = vertices[indices[3 * root.triangle + 2]];
+  float w = 1.0 - root.u - root.v;
+  vec4 skinPoint = w * a.position + root.u * b.position + root.v * c.position;
+  vec3 origin = skinPoint.xyz;
+  vec3 normal = normalize(w * a.normal.xyz + root.u * b.normal.xyz + root.v * c.normal.xyz);
+  vec3 flow = w * a.flow.xyz + root.u * b.flow.xyz + root.v * c.flow.xyz;
+  // A frame that turns with the triangle keeps the combing in place.
+  vec3 edge = b.position.xyz - a.position.xyz;
+  vec3 tangent = normalize(edge - normal * dot(edge, normal));
+  vec3 bitangent = cross(normal, tangent);
+
+  float len = max(ubo.strand.x * skinPoint.w * (1.0 - ubo.strand.w * root.random), 1e-4);
+
+  // Brush
+  float mode = ubo.brush.z;
+  float touch = 0.0;
+  if (brush.center.w > 0.5) {
+    float d = distance(origin, brush.center.xyz) / ubo.brush.x;
+    touch = max(1.0 - d * d, 0.0);
+    if (touch > 0.0 && mode == kBrushComb) {
+      vec3 m = brush.motion.xyz;
+      root.comb += touch * ubo.brush.y * vec2(dot(m, tangent), dot(m, bitangent)) / ubo.strand.x;
+      float amount = length(root.comb);
+      if (amount > 3.0) root.comb *= 3.0 / amount;
+    } else if (touch > 0.0 && mode == kBrushTrim) {
+      root.cut = min(root.cut, max(ubo.brush.w, 0.02));
+    }
+    roots[id].comb = root.comb;
+    roots[id].cut = root.cut;
+  }
+  len *= root.cut;
+
+  vec3 direction = normalize(normal + flow + tangent * root.comb.x + bitangent * root.comb.y);
+  vec3 side = normalize(cross(direction, abs(direction.x) < 0.9 ? vec3(1, 0, 0) : vec3(0, 1, 0)));
+  vec3 side2 = cross(direction, side);
+
+  uint first = id * uint(kPoints);
+  vec3 rest[kPoints];
+  for (int i = 0; i < kPoints; i++)
+    rest[i] = restPoint(origin, direction, side, side2, len, i, root.random);
+
+  if (ubo.step.y > 0.5 || ubo.step.w < 0.5) {
+    for (int i = 0; i < kPoints; i++) {
+      positions[first + i] = vec4(rest[i], root.random);
+      previous[first + i] = vec4(rest[i], 0.0);
+    }
+    return;
+  }
+
+  vec3 x[kPoints], old[kPoints];
+  for (int i = 0; i < kPoints; i++) {
+    x[i] = positions[first + i].xyz;
+    old[i] = previous[first + i].xyz;
+  }
+
+  // inertia 0: the strand is carried along with the skin, 1: it stays behind.
+  vec3 carried = (origin - x[0]) * (1.0 - ubo.physics.w);
+  for (int i = 1; i < kPoints; i++) {
+    x[i] += carried;
+    old[i] += carried;
+  }
+  vec3 rootMotion = origin - x[0] - carried;
+  vec3 rootStart = x[0] + carried;
+
+  float dt = ubo.step.x;
+  int substeps = int(ubo.counts.w);
+  float time = ubo.cameraPosition.w;
+  for (int n = 0; n < substeps; n++) {
+    x[0] = rootStart + rootMotion * (float(n + 1) / float(substeps));
+    vec3 offset = x[0] - origin;
+    for (int i = 1; i < kPoints; i++) {
+      float s = float(i) / float(kPoints - 1);
+      // Verlet: the velocity is the difference to the last position.
+      vec3 velocity = (x[i] - old[i]) * (1.0 - ubo.physics.z);
+      vec3 force = vec3(0.0, ubo.physics.x, 0.0);  // down is +y
+      float gust = sin(time * 2.3 + dot(x[i], vec3(1.7, 0.6, 1.1))) *
+                   sin(time * 3.7 + dot(x[i], vec3(-0.9, 1.3, 0.7)) + root.random);
+      force += ubo.wind.xyz * (1.0 + ubo.wind.w * gust);
+      if (touch > 0.0 && mode == kBrushBlow) {
+        // A hair dryer: away from the middle and along the view
+        vec3 away = x[i] - brush.center.xyz;
+        force += touch * ubo.brush.y * 60.0 *
+                 (normalize(away + 1e-4) + 0.5 * ubo.mouseDirection.xyz) *
+                 (0.75 + 0.25 * sin(time * 40.0 + root.random * 40.0));
+      }
+      old[i] = x[i];
+      x[i] += velocity + force * dt * dt;
+
+      // Back to the rest shape, strongly at the skin and softly at the tip
+      float stiffness = ubo.physics.y * (1.0 - 0.85 * s);
+      stiffness = 1.0 - pow(1.0 - stiffness, dt * 60.0);
+      x[i] += (rest[i] + offset - x[i]) * stiffness;
+
+      // Not through the skin: it is nearly flat around a root.
+      float height = dot(x[i] - x[0], normal);
+      float lowest = 0.12 * len * s;
+      if (height < lowest) x[i] += normal * (lowest - height);
+    }
+    // Hair does not stretch. From the root to the tip, each point moves to the
+    // right distance from the one before it ("follow the leader").
+    for (int i = 1; i < kPoints; i++) {
+      float segment = distance(rest[i], rest[i - 1]);
+      vec3 before = x[i];
+      x[i] = x[i - 1] + normalize(x[i] - x[i - 1] + 1e-7) * segment;
+      // Otherwise the correction would count as velocity and the tips would
+      // whip around.
+      old[i] += 0.9 * (x[i] - before);
+    }
+  }
+
+  for (int i = 0; i < kPoints; i++) {
+    positions[first + i] = vec4(x[i], root.random);
+    previous[first + i] = vec4(old[i], 0.0);
+  }
+}

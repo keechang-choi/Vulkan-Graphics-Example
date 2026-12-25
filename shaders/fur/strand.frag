@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fur.glsl"
+#include "light.glsl"
+
+layout(location = 0) in vec3 inWorld;
+layout(location = 1) in vec3 inTangent;
+layout(location = 2) flat in vec3 inNormal;
+layout(location = 3) in vec3 inColor;
+layout(location = 4) in vec2 inAlongAlpha;
+layout(location = 0) out vec4 outColor;
+
+void main() {
+  // Transparent hair would have to be sorted. Instead every sample of the pixel
+  // is either covered or not, at random with the probability alpha. Many
+  // strands on top of each other average to the right color.
+  int mask = 0;
+  for (int i = 0; i < 4; i++) {
+    float random = hash13(vec3(gl_FragCoord.xy, float(i) * 17.0 + inWorld.x * 311.0 + inWorld.y * 173.0));
+    if (random < inAlongAlpha.y) mask |= 1 << i;
+  }
+  if (mask == 0) discard;
+  gl_SampleMask[0] = mask;
+  outColor = vec4(shadeHair(inWorld, normalize(inTangent), inNormal, inColor, inAlongAlpha.x), 1.0);
+}

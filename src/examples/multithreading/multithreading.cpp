@@ -585,7 +585,7 @@ void VgeExample::renderLoopEnding() {
 
 void VgeExample::onUpdateUIOverlay() {
   guiStart = Clock::now();
-  ImGui::SetWindowSize(ImVec2(430.f, 420.f), ImGuiCond_FirstUseEver);
+  ImGui::SetWindowSize(ImVec2(430.f, 600.f), ImGuiCond_FirstUseEver);
   int stepIndex = opts.step - 1;
   if (ImGui::Combo("step", &stepIndex, kStepNames,
                    static_cast<int>(Step::kCount)))

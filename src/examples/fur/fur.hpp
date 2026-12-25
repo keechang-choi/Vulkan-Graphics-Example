@@ -1,0 +1,226 @@
+#pragma once
+
+#include "vge_base.hpp"
+#include "vgeu_build.hpp"
+#include "vgeu_gltf.hpp"
+
+// std
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace vge {
+
+// Each step adds one idea to the one before it.
+enum class Step : int {
+  kShells = 1,    // layers of dots
+  kShadedShells,  // light, self shadowing, bent by gravity and wind
+  kStrands,       // real curves instead, not moving
+  kSimulation,    // strands move, and the mouse grooms them
+  kHairLight,     // light models for hair, shadows
+  kStyle,         // clumps, curls, frizz, antialiasing
+  kCount = kStyle,
+};
+
+// How the fur looks and moves. The defaults are a soft coat.
+struct FurStyle {
+  float length = 0.22f;
+  float radius = 0.0016f;
+  float taper = 0.85f;  // 1: the tip is a point
+  float randomLength = 0.45f;
+  float curlRadius = 0.004f;
+  float curlTurns = 1.f;
+  float frizz = 0.05f;
+  float clump = 0.35f;
+  float lay = 0.9f;  // how flat it lies along the body
+  float gravity = 6.f;
+  float stiffness = 0.12f;
+  float damping = 0.06f;
+  float inertia = 0.35f;
+  int strandCount = 100000;
+};
+
+struct Options {
+  int step = static_cast<int>(Step::kCount);
+  std::string model = "fox";
+  std::string look = "soft";
+  std::string brush = "none";  // moves by itself, for running without a window
+  int animation = 1;           // of the fox, -1: none
+  FurStyle style;
+
+  glm::vec3 rootColor{0.20f, 0.10f, 0.05f};
+  glm::vec3 tipColor{0.62f, 0.40f, 0.22f};
+  float textureAmount = 1.f;
+  float randomColor = 0.5f;
+
+  int lightModel = 2;  // 1: Kajiya-Kay, 2: Marschner
+  float roughness = 0.45f;
+  float shadow = 1.f;
+  float lightAngle = 35.f;
+  float lightIntensity = 1.7f;
+  bool fadeThin = true;
+
+  int shellCount = 32;
+  float shellDensity = 34.f;  // cells per unit
+  float shellThickness = 0.36f;
+
+  glm::vec3 wind{2.f, 0.f, 0.f};
+  float gusts = 1.f;
+
+  int leftButton = 1;  // see kBrush... in fur.glsl
+  float brushRadius = 0.35f;
+  float brushStrength = 1.f;
+  float trimLength = 0.35f;
+};
+
+// These structures match shaders/fur/fur.glsl.
+struct FurUbo {
+  glm::mat4 projection{1.f};
+  glm::mat4 view{1.f};
+  glm::mat4 lightViewProjection{1.f};
+  glm::vec4 cameraPosition{0.f};
+  glm::vec4 lightDirection{0.f};
+  glm::vec4 rootColor{0.f};
+  glm::vec4 tipColor{0.f};
+  glm::vec4 strand{0.f};
+  glm::vec4 style{0.f};
+  glm::vec4 physics{0.f};
+  glm::vec4 wind{0.f};
+  glm::vec4 brush{0.f};
+  glm::vec4 shading{0.f};
+  glm::vec4 shell{0.f};
+  glm::vec4 mouseOrigin{0.f};
+  glm::vec4 mouseDirection{0.f};
+  glm::vec4 step{0.f};
+  glm::uvec4 counts{0};
+  glm::vec4 lay{0.f};
+};
+
+struct RestVertex {
+  glm::vec4 position;  // w: index of the skin, or -1
+  glm::vec4 normal;    // w: fur length factor
+  glm::vec4 flow;
+  glm::vec4 joints;
+  glm::vec4 weights;
+  glm::vec4 uv;
+};
+
+struct Root {
+  uint32_t triangle;
+  float u, v;
+  float random;
+  glm::vec2 comb;
+  float cut;
+  uint32_t clump;
+};
+
+struct SkinData {
+  glm::mat4 model{1.f};
+  vgeu::glTF::MeshMatricesData mesh;
+};
+
+class VgeExample : public VgeBase {
+public:
+  VgeExample();
+  ~VgeExample();
+  void setupCommandLineParser(CLI::App& app) override;
+  void setOptions(const std::optional<Options>& options);
+  void initVulkan() override;
+  void getEnabledFeatures() override;
+  void prepare() override;
+  void render() override;
+  void viewChanged() override;
+  void windowResized() override;
+  void renderLoopEnding() override;
+  void onUpdateUIOverlay() override;
+
+  Options opts{};
+
+private:
+  void loadModel();
+  void growRoots();
+  void createBuffers();
+  void createShadowMap();
+  void createSceneTarget();
+  void createDescriptors();
+  void createPipelines();
+
+  void updateMouse();
+  void updateUniforms();
+  void recordCommands();
+  void recordSimulation(const vk::raii::CommandBuffer& cmd);
+  void recordShadow(const vk::raii::CommandBuffer& cmd);
+  void recordScene(const vk::raii::CommandBuffer& cmd);
+  bool drawsStrands() const { return opts.step >= int(Step::kStrands); }
+
+  // Model
+  std::unique_ptr<vgeu::glTF::Model> model;
+  glm::mat4 modelMatrix{1.f};
+  std::vector<RestVertex> restVertices;
+  std::vector<uint32_t> indices;
+  std::vector<Root> roots;
+  float animationTime = 0.f;
+
+  // Buffers
+  std::unique_ptr<vgeu::VgeuBuffer> restVertexBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> vertexBuffer;  // result of skin.comp
+  std::unique_ptr<vgeu::VgeuBuffer> indexBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> rootBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> positionBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> previousBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> brushBuffer;
+  std::vector<std::unique_ptr<vgeu::VgeuBuffer>> uniformBuffers;
+  std::vector<std::unique_ptr<vgeu::VgeuBuffer>> skinBuffers;
+
+  // Shadow map: depth seen from the light
+  std::unique_ptr<vgeu::VgeuImage> shadowMap;
+  vk::raii::RenderPass shadowPass = nullptr;
+  vk::raii::Framebuffer shadowFramebuffer = nullptr;
+  vk::raii::Sampler shadowSampler = nullptr;
+
+  // The scene with 4 samples per pixel, resolved to a texture
+  std::unique_ptr<vgeu::VgeuImage> sceneColor;
+  std::unique_ptr<vgeu::VgeuImage> sceneDepth;
+  std::unique_ptr<vgeu::VgeuImage> sceneResolved;
+  vk::raii::RenderPass scenePass = nullptr;
+  vk::raii::Framebuffer sceneFramebuffer = nullptr;
+  vk::raii::Sampler sceneSampler = nullptr;
+
+  std::unique_ptr<vgeu::DescriptorTable> descriptors;
+  std::unique_ptr<vgeu::DescriptorTable> compositeDescriptors;
+  vk::raii::PipelineLayout pipelineLayout = nullptr;
+  vk::raii::PipelineLayout compositeLayout = nullptr;
+  struct {
+    vk::raii::Pipeline skin = nullptr;
+    vk::raii::Pipeline pick = nullptr;
+    vk::raii::Pipeline simulate = nullptr;
+    vk::raii::Pipeline body = nullptr;
+    vk::raii::Pipeline ground = nullptr;
+    vk::raii::Pipeline shell = nullptr;
+    vk::raii::Pipeline strand = nullptr;
+    vk::raii::Pipeline bodyShadow = nullptr;
+    vk::raii::Pipeline strandShadow = nullptr;
+    vk::raii::Pipeline composite = nullptr;
+  } pipelines;
+
+  // GPU time of the passes
+  static constexpr uint32_t kTimestamps = 4;
+  vk::raii::QueryPool queryPool = nullptr;
+  std::array<float, kTimestamps - 1> gpuTimes{};  // ms, smoothed
+  uint32_t drawnFrames = 0;
+
+  FurUbo ubo;
+  uint32_t substeps = 0;  // of this frame
+  float stepRest = 0.f;   // time that is not simulated yet
+  float time = 0.f;
+  bool resetStrands = true;
+  bool resetRoots = false;
+  bool brushPressed = false;
+  bool brushBegins = false;  // until a simulation step has seen it
+  glm::vec2 brushPosition{0.f};
+  int brushMode = 0;
+};
+
+}  // namespace vge

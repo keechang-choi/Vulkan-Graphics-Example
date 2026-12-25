@@ -77,7 +77,8 @@ public:
             vk::ImageTiling tiling, vk::ImageUsageFlags usage,
             vk::ImageLayout initialLayout, VmaMemoryUsage memUsage,
             VmaAllocationCreateFlags allocCreateFlags,
-            vk::ImageAspectFlags aspectMask, uint32_t mipLevels);
+            vk::ImageAspectFlags aspectMask, uint32_t mipLevels,
+            vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1);
   // Cubemap variant: arrayLayers=6, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
   // viewType=eCube
   VgeuImage(const vk::raii::Device& device, VmaAllocator allocator,

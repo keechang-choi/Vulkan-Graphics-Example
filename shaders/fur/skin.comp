@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "fur.glsl"
+
+// Moves the vertices of the model with its skeleton. All other passes read the
+// result, and so do not need to know about animation.
+
+struct RestVertex {
+  vec4 position;  // w: index of the skin, or -1
+  vec4 normal;    // smooth, w: fur length factor
+  vec4 flow;
+  vec4 joints;
+  vec4 weights;
+  vec4 uv;
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer Vertices { Vertex vertices[]; };
+layout(std430, set = 0, binding = 9) readonly buffer RestVertices { RestVertex restVertices[]; };
+layout(std430, set = 0, binding = 10) readonly buffer Skin {
+  mat4 model;
+  mat4 node;
+  mat4 joints[64];
+} skin;
+
+layout(local_size_x = 64) in;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= ubo.counts.z) return;
+  RestVertex rest = restVertices[i];
+  mat4 transform = skin.model;
+  if (rest.position.w >= 0.0) {
+    transform = transform * skin.node *
+                (rest.weights.x * skin.joints[int(rest.joints.x)] +
+                 rest.weights.y * skin.joints[int(rest.joints.y)] +
+                 rest.weights.z * skin.joints[int(rest.joints.z)] +
+                 rest.weights.w * skin.joints[int(rest.joints.w)]);
+  }
+  Vertex v;
+  v.position = vec4((transform * vec4(rest.position.xyz, 1.0)).xyz, rest.normal.w);
+  // Only rotations and the same scale in all directions, no inverse needed
+  v.normal = vec4(normalize(mat3(transform) * rest.normal.xyz), 0.0);
+  vec3 flow = mat3(transform) * rest.flow.xyz;
+  float scale = length(mat3(transform) * vec3(1.0, 0.0, 0.0));
+  v.flow = vec4(flow / max(scale, 1e-6) * ubo.lay.x, 0.0);
+  v.restPosition = vec4((skin.model * vec4(rest.position.xyz, 1.0)).xyz, 1.0);
+  v.uv = rest.uv;
+  vertices[i] = v;
+}
