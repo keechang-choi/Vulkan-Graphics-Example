@@ -12,7 +12,10 @@ file(GLOB_RECURSE GLSL_FILES CONFIGURE_DEPENDS
   "${VGE_SHADER_SOURCE_DIR}/*.vert"
   "${VGE_SHADER_SOURCE_DIR}/*.frag"
   "${VGE_SHADER_SOURCE_DIR}/*.geom"
-  "${VGE_SHADER_SOURCE_DIR}/*.comp")
+  "${VGE_SHADER_SOURCE_DIR}/*.comp"
+  "${VGE_SHADER_SOURCE_DIR}/*.rgen"
+  "${VGE_SHADER_SOURCE_DIR}/*.rchit"
+  "${VGE_SHADER_SOURCE_DIR}/*.rmiss")
 
 # Shared code pulled in with #include: a change recompiles every shader.
 file(GLOB_RECURSE GLSL_INCLUDES CONFIGURE_DEPENDS "${VGE_SHADER_SOURCE_DIR}/*.glsl")
@@ -22,9 +25,13 @@ foreach(GLSL IN LISTS GLSL_FILES)
   set(SPIRV "${VGE_SHADER_BINARY_DIR}/${GLSL}.spv")
   get_filename_component(SPIRV_DIR "${SPIRV}" DIRECTORY)
   file(MAKE_DIRECTORY "${SPIRV_DIR}")
+  set(TARGET_ENV "")
+  if(GLSL MATCHES "\\.(rgen|rchit|rmiss)$")
+    set(TARGET_ENV --target-env vulkan1.2)  # ray tracing needs SPIR-V 1.4
+  endif()
   add_custom_command(
     OUTPUT "${SPIRV}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V "${VGE_SHADER_SOURCE_DIR}/${GLSL}" -o "${SPIRV}"
+    COMMAND "${GLSLANG_VALIDATOR}" ${TARGET_ENV} -V "${VGE_SHADER_SOURCE_DIR}/${GLSL}" -o "${SPIRV}"
     DEPENDS "${VGE_SHADER_SOURCE_DIR}/${GLSL}" ${GLSL_INCLUDES}
     COMMENT "Compiling shader ${GLSL}"
     VERBATIM)

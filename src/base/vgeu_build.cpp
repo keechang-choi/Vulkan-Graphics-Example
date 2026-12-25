@@ -133,7 +133,7 @@ vk::raii::Pipeline createGraphicsPipeline(const vk::raii::Device& device,
                                                      nullptr);
   vk::PipelineRasterizationStateCreateInfo rasterization;
   rasterization.cullMode = info.cullMode;
-  rasterization.lineWidth = 1.f;
+  rasterization.lineWidth = info.lineWidth;
   const vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
   const vk::PipelineDepthStencilStateCreateInfo depthStencil(
       {}, info.depthTest, info.depthWrite, vk::CompareOp::eLessOrEqual);

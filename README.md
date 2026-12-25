@@ -174,3 +174,20 @@ On Linux this also works without a display or a GPU, with the software driver fr
 - GPU Position Based Fluids poured from a pendulum, drawn as a screen-space liquid that dries into a Kubelka-Munk canvas
 - scenes: `--preset default|ribbon|rosette|lissajous|filled-box|overflow|crown`
 - docs: [09_paint_splatter.md](docs/09_paint_splatter.md)
+
+## Step by step examples
+These three grow with `--step N`, or the "step" menu, one idea at a time. Desktop only.
+
+### [multithreading](src/examples/multithreading)
+- command buffers recorded on several threads, then separate simulation and render threads
+- docs: [11_multithreading.md](docs/11_multithreading.md)
+
+### [fur](src/examples/fur)
+- shells and simulated strands on a sphere, a fox and an apple; comb, blow and trim with the mouse
+- docs: [12_fur.md](docs/12_fur.md)
+
+### [path tracer](src/examples/path_tracer)
+- from one ray per pixel to an offline renderer: shadow rays, mirrors and glass, path tracing, importance sampling, HDR sky, depth of field
+- click a pixel to see the paths of its rays
+- needs a GPU with `VK_KHR_ray_tracing_pipeline`
+- docs: [13_path_tracer.md](docs/13_path_tracer.md)

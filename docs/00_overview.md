@@ -17,6 +17,11 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 8 | [pbr](../src/examples/pbr) | Deferred PBR, IBL(irradiance/prefilter/BRDF LUT) | [08_pbr_bugfixes.md](08_pbr_bugfixes.md), [ibl_theory.md](ibl_theory.md) |
 | 9 | [soap_bubble](../src/examples/soap_bubble) | 박막 간섭, SSR, 오프스크린 배경 캡처 | — |
 | 10 | [paint_splatter](../src/examples/paint_splatter) | GPU PBF 유체, 스크린 스페이스 액체 렌더링, 물감 퇴적/건조, 진자 분사, 크라운 | [09_paint_splatter.md](09_paint_splatter.md) |
+| 11 | [multithreading](../src/examples/multithreading) | 여러 스레드의 커맨드 기록, 시뮬레이션·렌더 스레드 분리 | [11_multithreading.md](11_multithreading.md) |
+| 12 | [fur](../src/examples/fur) | Shell, GPU 시뮬레이션 strand, Kajiya-Kay/Marschner | [12_fur.md](12_fur.md) |
+| 13 | [path_tracer](../src/examples/path_tracer) | 하드웨어 레이 트레이싱, Whitted, path tracing, MIS, HDR 저장 | [13_path_tracer.md](13_path_tracer.md) |
+
+11~13은 `--step N`으로 한 단계씩 따라가는 학습용 예제이고, 데스크탑에서만 빌드된다.
 
 ## 공통 기반 구조 (`src/base/`)
 
@@ -31,6 +36,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | `vgeu_ibl` | IBL 맵 생성 (irradiance, prefilter, BRDF LUT) |
 | `vgeu_camera` | 카메라 (Arcball / FPS) |
 | `vgeu_ui_overlay` | ImGui 기반 디버그 UI |
+| `vgeu_build` | descriptor, 파이프라인, 버퍼, barrier를 짧게 만드는 함수 |
 | `vgeu_utils` | 공통 유틸리티 |
 
 ## 예제 복잡도 흐름
@@ -42,11 +48,15 @@ triangle
               ├─► particle (Compute + GPU 스키닝)
               ├─► pbd (CPU 물리 + 다중 시뮬레이션)
               ├─► cloth (GPU PBD + Geometry Shader)
-              └─► paint_splatter (GPU PBF 유체 + 물감 퇴적)
+              ├─► paint_splatter (GPU PBF 유체 + 물감 퇴적)
+              └─► fur (shell + strand 시뮬레이션)
 
 deferred (독립적 렌더링 기법 — MRT + 조명)
   └─► pbr (IBL)
-        └─► soap_bubble (박막 간섭 + SSR)
+        ├─► soap_bubble (박막 간섭 + SSR)
+        └─► path_tracer (광선 하나부터 오프라인 렌더러까지)
+
+multithreading (독립적 — 스레드와 동기화)
 ```
 
 ## 빌드

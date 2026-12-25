@@ -1,0 +1,398 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#include "scene.glsl"
+#include "random.glsl"
+#include "bsdf.glsl"
+#include "lights.glsl"
+
+// Runs once per pixel and frame, and decides which rays to send. The four
+// integrators below answer the same question, each better than the one before:
+// how much light comes along this ray?
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 1, rgba32f) uniform image2D accumulated;
+// Lines of the paths of one pixel, to look at them
+struct LineVertex { vec4 position; vec4 color; };
+layout(std430, set = 0, binding = 11) writeonly buffer Paths { LineVertex lineVertices[]; };
+
+layout(push_constant) uniform Pass {
+  uvec2 pixel;      // that is shown
+  uint showPaths;   // 1: write lines instead of a picture
+  uint linesPerPath;
+} pass;
+
+layout(location = 0) rayPayloadEXT Hit hit;
+layout(location = 1) rayPayloadEXT bool visible;
+
+const float kFar = 1e4;
+
+// ---- Tools -----------------------------------------------------------------
+
+uint lineCount = 0;
+
+void showLine(vec3 a, vec3 b, vec3 color) {
+  if (pass.showPaths == 0 || lineCount >= pass.linesPerPath) return;
+  uint i = 2 * (gl_LaunchIDEXT.x * pass.linesPerPath + lineCount++);
+  lineVertices[i] = LineVertex(vec4(a, 1.0), vec4(color, 1.0));
+  lineVertices[i + 1] = LineVertex(vec4(b, 1.0), vec4(color, 1.0));
+}
+
+// Start a bit above the surface, or rounding errors make it shadow itself.
+vec3 leaveSurface(vec3 p, vec3 n) {
+  return p + n * 2e-4 * max(1.0, max(abs(p.x), max(abs(p.y), abs(p.z))));
+}
+
+void traceRay(vec3 origin, vec3 direction, uint flags) {
+  traceRayEXT(scene, flags, 0xff,
+              0, 1,  // hit shader: offset, and stride between geometries
+              0,     // miss shader: nothing.rmiss
+              origin, 0.0, direction, kFar,
+              0);    // payload at location 0: hit
+}
+
+bool isVisible(vec3 origin, vec3 direction, float distance) {
+  visible = false;
+  // Any hit is enough, and nobody wants to know more about it.
+  traceRayEXT(scene,
+              gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+              0xff, 0, 1, 1, origin, 0.0, direction, distance, 1);
+  return visible;
+}
+
+vec3 background(vec3 direction) {
+  // Zero intensity: a closed room without a sky
+  return environmentLight(direction);
+}
+
+// ---- 1. Ray casting: what is in this pixel? --------------------------------
+
+vec3 idColor(uint id) {
+  return 0.35 + 0.6 * fract(vec3(0.61, 0.27, 0.83) * float(id + 1));
+}
+
+vec3 castRay(vec3 origin, vec3 direction) {
+  traceRay(origin, direction, gl_RayFlagsCullBackFacingTrianglesEXT);
+  if (hit.t < 0.0) {
+    showLine(origin, origin + direction * 3.0, vec3(0.5));
+    return background(direction);
+  }
+  showLine(origin, hit.position, vec3(1.0));
+  switch (frame.mode.y) {
+    case 1: return hit.normal * vec3(0.5, -0.5, -0.5) + 0.5;
+    case 2: return vec3(hit.t / (hit.t + 4.0));
+    case 3: return idColor(hit.object);
+    case 4: return hit.barycentrics;
+    // A lamp on the head of the viewer
+    default: return hit.emission + hit.baseColor * max(-dot(hit.normal, direction), 0.0);
+  }
+}
+
+// ---- 2. Direct light: can this point see the light? ------------------------
+
+// Every light as a single point in its middle, so shadows have hard edges.
+vec3 pointLights(Hit h) {
+  vec3 sum = 0.06 * h.baseColor;  // for all light that takes detours
+  for (uint i = 0; i < frame.frame.w; i++) {
+    Light light = lights[i];
+    vec3 middle = light.corner.xyz + 0.5 * (light.edge1.xyz + light.edge2.xyz);
+    vec3 d = middle - h.position;
+    float distance = length(d);
+    vec3 L = d / distance;
+    float cosine = dot(h.normal, L);
+    float cosineLight = -dot(light.normal.xyz, L);
+    if (cosine <= 0.0 || cosineLight <= 0.0) continue;
+    vec3 origin = leaveSurface(h.position, h.geometricNormal);
+    bool sees = isVisible(origin, L, distance * 0.999);
+    showLine(h.position, middle, sees ? vec3(0.2, 1.0, 0.3) : vec3(1.0, 0.15, 0.1));
+    if (!sees) continue;
+    sum += h.baseColor / PI * light.emission.rgb * cosine * cosineLight * light.corner.w /
+           (distance * distance);
+  }
+  return sum;
+}
+
+vec3 directLight(vec3 origin, vec3 direction) {
+  traceRay(origin, direction, gl_RayFlagsCullBackFacingTrianglesEXT);
+  if (hit.t < 0.0) return background(direction);
+  showLine(origin, hit.position, vec3(1.0));
+  return hit.light >= 0 ? hit.emission : hit.emission + pointLights(hit);
+}
+
+// ---- 3. Whitted 1980: mirrors and glass ------------------------------------
+
+struct PendingRay { vec3 origin; int depth; vec3 direction; vec3 weight; };
+
+vec3 whitted(vec3 cameraOrigin, vec3 cameraDirection) {
+  // Glass splits a ray in two. In a program on the CPU the function would call
+  // itself for both. Here the rays that are still to do wait in a list.
+  PendingRay todo[8];
+  int count = 1;
+  todo[0] = PendingRay(cameraOrigin, 0, cameraDirection, vec3(1.0));
+  vec3 color = vec3(0.0);
+  for (int guard = 0; count > 0 && guard < 64; guard++) {
+    PendingRay ray = todo[--count];
+    traceRay(ray.origin, ray.direction,
+             ray.depth == 0 ? gl_RayFlagsCullBackFacingTrianglesEXT : gl_RayFlagsNoneEXT);
+    if (hit.t < 0.0) {
+      color += ray.weight * background(ray.direction);
+      continue;
+    }
+    Hit h = hit;
+    showLine(ray.origin, h.position, ray.depth == 0 ? vec3(1.0) : vec3(0.3, 0.7, 1.0));
+    bool last = ray.depth >= int(frame.mode.w);
+    float cosV = max(-dot(h.normal, ray.direction), 0.0);
+    if (h.refraction > 0.0) {
+      if (last) continue;
+      float eta = h.frontFace ? 1.0 / h.refraction : h.refraction;
+      float cosT;
+      float reflected = fresnelGlass(cosV, eta, cosT);
+      vec3 weight = ray.weight * h.baseColor;
+      if (count < 7) {
+        todo[count++] = PendingRay(leaveSurface(h.position, h.geometricNormal), ray.depth + 1,
+                                   reflect(ray.direction, h.normal), weight * reflected);
+      }
+      if (reflected < 1.0 && count < 8) {
+        todo[count++] = PendingRay(leaveSurface(h.position, -h.geometricNormal), ray.depth + 1,
+                                   refract(ray.direction, h.normal, eta), weight * (1.0 - reflected));
+      }
+    } else if (h.metallic > 0.5 && !last) {
+      todo[count++] = PendingRay(leaveSurface(h.position, h.geometricNormal), ray.depth + 1,
+                                 reflect(ray.direction, h.normal),
+                                 ray.weight * fresnelSchlick(h.baseColor, cosV));
+    } else {
+      color += ray.weight * (h.light >= 0 ? h.emission : h.emission + pointLights(h));
+    }
+  }
+  return color;
+}
+
+// ---- 4 and up. Path tracing: all light, along random paths -----------------
+
+// Weight of a sample if another method could have found it as well (Veach)
+float powerHeuristic(float own, float other) {
+  return own * own / max(own * own + other * other, 1e-20);
+}
+
+// Density of the directions that tracePath() chooses
+float directionPdf(Surface surface, vec3 V, vec3 L) {
+  return frame.flags.x == 0 ? 1.0 / (2.0 * PI) : pdf(surface, V, L);
+}
+
+// Light that arrives directly from a random point of the lights and the sky
+vec3 sampleLights(Hit h, Surface surface, mat3 toWorld, vec3 V) {
+  vec3 sum = vec3(0.0);
+  vec3 origin = leaveSurface(h.position, h.geometricNormal);
+  bool both = frame.mode.z == kBoth;
+
+  if (frame.frame.w > 0) {
+    int i = min(int(random() * float(frame.frame.w)), int(frame.frame.w) - 1);
+    vec2 u = random2();
+    vec3 point = lights[i].corner.xyz + u.x * lights[i].edge1.xyz + u.y * lights[i].edge2.xyz;
+    vec3 d = point - h.position;
+    float distance = length(d);
+    vec3 L = d / distance;
+    float density = lightPdf(i, h.position, point, L);
+    vec3 localL = L * toWorld;  // the inverse of a rotation is its transpose
+    vec3 scattered = evaluate(surface, V, localL);
+    if (density > 0.0 && dot(L, h.geometricNormal) > 0.0 && luminance(scattered) > 0.0) {
+      bool sees = isVisible(origin, L, distance * 0.999);
+      showLine(h.position, point, sees ? vec3(0.2, 1.0, 0.3) : vec3(1.0, 0.15, 0.1));
+      if (sees) {
+        float weight = both ? powerHeuristic(density, directionPdf(surface, V, localL)) : 1.0;
+        sum += scattered * lights[i].emission.rgb * weight / density;
+      }
+    }
+  }
+
+  if (frame.environment.x > 0.0) {
+    vec3 L = sampleEnvironment(random2());
+    float density = environmentPdf(L);
+    vec3 localL = L * toWorld;
+    vec3 scattered = evaluate(surface, V, localL);
+    if (density > 0.0 && dot(L, h.geometricNormal) > 0.0 && luminance(scattered) > 0.0) {
+      bool sees = isVisible(origin, L, kFar);
+      showLine(h.position, h.position + L * 1.5, sees ? vec3(0.2, 1.0, 0.3) : vec3(1.0, 0.15, 0.1));
+      if (sees) {
+        float weight = both ? powerHeuristic(density, directionPdf(surface, V, localL)) : 1.0;
+        sum += scattered * environmentLight(L) * weight / density;
+      }
+    }
+  }
+  return sum;
+}
+
+vec3 bounceColor(int depth) {
+  const vec3 colors[5] = vec3[](vec3(1.0), vec3(1.0, 0.75, 0.2), vec3(1.0, 0.45, 0.15),
+                                vec3(0.9, 0.25, 0.5), vec3(0.55, 0.3, 0.9));
+  return colors[min(depth, 4)];
+}
+
+vec3 tracePath(vec3 origin, vec3 direction) {
+  vec3 light = vec3(0.0);
+  vec3 throughput = vec3(1.0);  // part of the light that gets back to the camera
+  float bsdfPdf = 0.0;          // of the last direction
+  bool chosen = true;           // no other method could have found this direction
+  bool onlyBsdf = frame.mode.z == kBsdfOnly;
+
+  for (int depth = 0;; depth++) {
+    traceRay(origin, direction,
+             depth == 0 ? gl_RayFlagsCullBackFacingTrianglesEXT : gl_RayFlagsNoneEXT);
+    Hit h = hit;
+
+    if (h.t < 0.0) {
+      showLine(origin, origin + direction * 1.5, bounceColor(depth) * 0.6);
+      float weight = 1.0;
+      if (!chosen && !onlyBsdf) {
+        weight = frame.mode.z == kLightOnly
+                     ? 0.0
+                     : powerHeuristic(bsdfPdf, environmentPdf(direction));
+      }
+      if (weight > 0.0) light += throughput * background(direction) * weight;
+      break;
+    }
+    showLine(origin, h.position, bounceColor(depth));
+
+    // The path ran into something that shines. sampleLights() at the last
+    // surface may have counted this light already.
+    float weight = 1.0;
+    if (h.light >= 0 && !chosen && !onlyBsdf) {
+      weight = frame.mode.z == kLightOnly
+                   ? 0.0
+                   : powerHeuristic(bsdfPdf, lightPdf(h.light, origin, h.position, direction));
+    }
+    light += throughput * h.emission * weight;
+    if (h.light >= 0 || depth >= int(frame.mode.w)) break;
+
+    // Glass: reflect or refract, chosen at random as often as light does it
+    if (h.refraction > 0.0) {
+      float eta = h.frontFace ? 1.0 / h.refraction : h.refraction;
+      float cosT;
+      float reflected = fresnelGlass(max(-dot(h.normal, direction), 0.0), eta, cosT);
+      if (random() < reflected) {
+        direction = reflect(direction, h.normal);
+        origin = leaveSurface(h.position, h.geometricNormal);
+      } else {
+        direction = normalize(refract(direction, h.normal, eta));
+        origin = leaveSurface(h.position, -h.geometricNormal);
+        throughput *= h.baseColor;
+      }
+      chosen = true;
+      continue;
+    }
+
+    // With interpolated normals the viewer can seem to be below the surface.
+    vec3 normal = dot(h.normal, direction) < -1e-3 ? h.normal : h.geometricNormal;
+    mat3 toWorld = frameAround(normal);
+    vec3 V = -direction * toWorld;
+    V.z = max(V.z, 1e-3);
+    Surface surface = createSurface(h.baseColor, h.metallic, h.roughness, V.z);
+
+    if (surface.mirror && random() < surface.specularChance) {
+      direction = reflect(direction, normal);
+      throughput *= fresnelSchlick(surface.f0, V.z) / surface.specularChance;
+      origin = leaveSurface(h.position, h.geometricNormal);
+      chosen = true;
+    } else {
+      // This branch runs less often than once per path, so it counts more.
+      if (surface.mirror) throughput /= 1.0 - surface.specularChance;
+      if (!onlyBsdf) light += throughput * sampleLights(h, surface, toWorld, V);
+
+      vec3 L;
+      if (frame.flags.x == 0) {
+        // Any direction, however little light comes from there
+        L = sampleUniform(random2());
+      } else {
+        // More often where the surface scatters more
+        if (!surface.mirror && random() < surface.specularChance)
+          L = reflect(-V, sampleVisibleNormal(V, surface.alpha, random2()));
+        else
+          L = sampleCosine(random2());
+      }
+      bsdfPdf = directionPdf(surface, V, L);
+      vec3 scattered = evaluate(surface, V, L);
+      if (bsdfPdf <= 0.0 || luminance(scattered) <= 0.0) break;
+      // The Monte Carlo estimate: value divided by probability density
+      throughput *= scattered / bsdfPdf;
+      direction = toWorld * L;
+      if (dot(direction, h.geometricNormal) <= 0.0) break;
+      origin = leaveSurface(h.position, h.geometricNormal);
+      chosen = false;
+    }
+
+    // Russian roulette: give up paths that hardly count any more. Those that
+    // survive count for the others, so the average stays right.
+    if (frame.flags.y == 1 && depth >= 3) {
+      float survive = min(max(throughput.r, max(throughput.g, throughput.b)), 0.95);
+      if (random() >= survive) break;
+      throughput /= survive;
+    }
+  }
+  return light;
+}
+
+// ---- Camera ----------------------------------------------------------------
+
+void cameraRay(vec2 pixel, vec2 size, out vec3 origin, out vec3 direction) {
+  vec2 ndc = pixel / size * 2.0 - 1.0;
+  vec3 d = vec3(ndc * frame.lens.xy, 1.0);
+  vec3 o = vec3(0.0);
+  if (frame.lens.z > 0.0) {
+    // A real lens: rays start anywhere on it, and meet again in the distance
+    // that is in focus.
+    vec3 focus = d * frame.lens.w;
+    vec2 u = random2();
+    o.xy = frame.lens.z * sqrt(u.x) * vec2(cos(2.0 * PI * u.y), sin(2.0 * PI * u.y));
+    d = focus - o;
+  }
+  origin = (frame.inverseView * vec4(o, 1.0)).xyz;
+  direction = normalize(mat3(frame.inverseView) * d);
+}
+
+vec3 lightAlong(vec3 origin, vec3 direction) {
+  switch (frame.mode.x) {
+    case kCastRays: return castRay(origin, direction);
+    case kDirectLight: return directLight(origin, direction);
+    case kWhitted: return whitted(origin, direction);
+    default: return tracePath(origin, direction);
+  }
+}
+
+void main() {
+  if (pass.showPaths == 1) {
+    // One path per invocation, all from the same pixel
+    vec2 size = vec2(imageSize(accumulated));
+    startRandom(pass.pixel, gl_LaunchIDEXT.x, 12345u);
+    vec3 origin, direction;
+    cameraRay(vec2(pass.pixel) + 0.5, size, origin, direction);
+    lightAlong(origin, direction);
+    // Unused lines get no length.
+    for (uint i = lineCount; i < pass.linesPerPath; i++) {
+      uint v = 2 * (gl_LaunchIDEXT.x * pass.linesPerPath + i);
+      lineVertices[v] = LineVertex(vec4(0.0), vec4(0.0));
+      lineVertices[v + 1] = LineVertex(vec4(0.0), vec4(0.0));
+    }
+    return;
+  }
+
+  ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+  vec3 sum = vec3(0.0);
+  for (uint i = 0; i < frame.frame.y; i++) {
+    startRandom(uvec2(pixel), frame.frame.x + i, frame.frame.z);
+    // Somewhere in the pixel, not always in its middle: smooth edges
+    vec2 offset = frame.flags.z == 1 ? random2() : vec2(0.5);
+    vec3 origin, direction;
+    cameraRay(vec2(pixel) + offset, vec2(gl_LaunchSizeEXT.xy), origin, direction);
+    vec3 value = lightAlong(origin, direction);
+    // One bad number would stay in the average forever.
+    if (any(isnan(value)) || any(isinf(value))) value = vec3(0.0);
+    float limit = float(frame.flags.w);
+    if (limit > 0.0) value *= min(1.0, limit / max(luminance(value), 1e-6));
+    sum += value;
+  }
+  // The sum of all samples, w counts them. The average gets better with every
+  // frame as long as nothing moves.
+  vec4 before = frame.frame.x == 0 ? vec4(0.0) : imageLoad(accumulated, pixel);
+  imageStore(accumulated, pixel, before + vec4(sum, float(frame.frame.y)));
+}
