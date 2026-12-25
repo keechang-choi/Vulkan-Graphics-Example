@@ -27,9 +27,9 @@ constexpr vk::Format kSceneFormat = vk::Format::eR16G16B16A16Sfloat;
 constexpr vk::Format kShadowFormat = vk::Format::eD32Sfloat;
 
 const char* const kStepNames[] = {
-    "1 shells",     "2 shaded shells",     "3 strands",
-    "4 simulation", "5 light and shadows", "6 clumps, curls, thin tips",
-    "7 materials",
+    "1 shells",     "2 shaded shells",           "3 strands",
+    "4 simulation", "5 light and shadows",       "6 clumps, curls, thin tips",
+    "7 materials",  "8 growing and falling out",
 };
 // The files of the models. Those without one are in surfaces.hpp.
 struct ModelFile {
@@ -76,7 +76,8 @@ bool isTerrain(const std::string& model) {
 }
 const std::vector<std::string> kLooks{"soft", "long",     "curly",
                                       "wet",  "hedgehog", "peach"};
-const std::vector<std::string> kBrushes{"none", "comb", "blow", "trim"};
+const std::vector<std::string> kBrushes{"none", "comb",  "blow",
+                                        "trim", "pluck", "grow"};
 
 FurStyle createStyle(const std::string& look) {
   FurStyle style;
@@ -179,6 +180,16 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--brush", opts.brush, "Brush that moves by itself")
       ->check(CLI::IsMember(kBrushes))
       ->capture_default_str();
+  app.add_option("--grow-seconds", opts.growSeconds,
+                 "Step 8: time to grow to the full length")
+      ->check(CLI::Range(0.2f, 60.f));
+  app.add_option("--fall-rate", opts.fallRate,
+                 "Step 8: part of the strands that falls out per second")
+      ->check(CLI::Range(0.f, 5.f));
+  app.add_option("--grow-again", opts.growAgain,
+                 "Step 8: strands on the ground vanish and grow again");
+  app.add_option("--start-bare", opts.startBare,
+                 "Step 8: without any fur at first");
   app.add_option("--animation", opts.animation,
                  "Of the fox. 0: run, 1: survey, 2: walk, -1: none")
       ->check(CLI::Range(-1, 2))
@@ -816,6 +827,9 @@ void VgeExample::createBuffers() {
   rootBuffer = upload(roots);
   skinMaterialBuffer = upload(skinMaterials);
   vertexColorBuffer = upload(vertexColors);
+  lifeBuffer = upload(
+      std::vector<glm::vec4>(kMaxStrands, glm::vec4{1.f, 0.f, 0.f, 0.f}));
+  lifeStart = opts.startBare ? 1 : 2;
   dyeBuffer = vgeu::createDeviceBuffer(
       allocator, vk::DeviceSize{kMaxStrands} * 3 * sizeof(glm::vec4), storage);
   constexpr vk::DeviceSize kVertexSize = 5 * sizeof(glm::vec4);
@@ -983,6 +997,7 @@ void VgeExample::createDescriptors() {
           {Type::eCombinedImageSampler, all},
           {Type::eStorageBuffer, all},
           {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
           {Type::eStorageBuffer, all}},
       MAX_CONCURRENT_FRAMES);
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
@@ -998,6 +1013,7 @@ void VgeExample::createDescriptors() {
   for (uint32_t i = 0; i < skinTextures.size(); i++)
     descriptors->writeAll(7, skinTextures[i], i);
   descriptors->writeAll(15, skinMaterialBuffer->descriptorInfo());
+  descriptors->writeAll(18, lifeBuffer->descriptorInfo());
   descriptors->writeAll(16, dyeBuffer->descriptorInfo());
   descriptors->writeAll(17, vertexColorBuffer->descriptorInfo());
   descriptors->writeAll(
@@ -1185,6 +1201,14 @@ void VgeExample::updateUniforms() {
     ubo.plant = ubo.plantColor = ubo.plantMore = glm::vec4(0.f);
   }
 
+  // The change of the state must not get lost in a frame without simulation.
+  const bool lives = step >= Step::kLife;
+  const float fallRate =
+      time < fallAllUntil ? std::max(opts.fallRate, 1.5f) : opts.fallRate;
+  ubo.life = lives ? glm::vec4(opts.growSeconds, fallRate,
+                               opts.growAgain ? 1.f : 0.f, lifeStart)
+                   : glm::vec4(0.f, 0.f, 0.f, 2.f);
+
   const glm::vec2 ndc = 2.f * brushPosition / glm::vec2(width, height) - 1.f;
   const glm::vec3 direction = glm::mat3(camera.getInverseView()) *
                               glm::vec3{ndc.x / ubo.projection[0][0],
@@ -1285,6 +1309,7 @@ void VgeExample::recordCommands() {
   if (substeps > 0 || resetStrands) {
     recordSimulation(cmd);
     resetStrands = false;
+    lifeStart = 0;
     brushBegins = false;
   }
   cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
@@ -1417,6 +1442,7 @@ void VgeExample::onUpdateUIOverlay() {
   if (ImGui::Combo("step", &stepIndex, kStepNames,
                    static_cast<int>(Step::kCount))) {
     opts.step = stepIndex + 1;
+    lifeStart = opts.startBare ? 1 : 2;
     resetStrands = true;
   }
   if (opts.step >= static_cast<int>(Step::kMaterial) &&
@@ -1469,10 +1495,28 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::RadioButton("blow", &opts.leftButton, 2);
     ImGui::SameLine();
     ImGui::RadioButton("trim", &opts.leftButton, 3);
+    if (step >= Step::kLife) {
+      ImGui::RadioButton("pluck", &opts.leftButton, 4);
+      ImGui::SameLine();
+      ImGui::RadioButton("grow", &opts.leftButton, 5);
+    } else if (opts.leftButton > 3) {
+      opts.leftButton = 1;
+    }
     ImGui::SliderFloat("brush size", &opts.brushRadius, 0.05f, 1.f);
     ImGui::SliderFloat("brush strength", &opts.brushStrength, 0.1f, 3.f);
     ImGui::SliderFloat("trim to", &opts.trimLength, 0.02f, 1.f);
     if (ImGui::Button("grow back")) resetRoots = true;
+  }
+  if (step >= Step::kLife &&
+      ImGui::CollapsingHeader("life", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::SliderFloat("seconds to grow", &opts.growSeconds, 0.2f, 20.f);
+    ImGui::SliderFloat("falls out per second", &opts.fallRate, 0.f, 1.f);
+    ImGui::Checkbox("grows again", &opts.growAgain);
+    if (ImGui::Button("start bare")) lifeStart = 1;
+    ImGui::SameLine();
+    if (ImGui::Button("full")) lifeStart = 2;
+    ImGui::SameLine();
+    if (ImGui::Button("all fall out")) fallAllUntil = time + 3.f;
   }
   if (step < Step::kStrands) {
     ImGui::SliderInt("shells", &opts.shellCount, 1, 128);

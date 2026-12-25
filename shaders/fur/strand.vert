@@ -11,6 +11,7 @@ layout(std430, set = 0, binding = 3) readonly buffer Roots { Root roots[]; };
 layout(std430, set = 0, binding = 4) readonly buffer Positions { vec4 positions[]; };
 layout(std430, set = 0, binding = 6) readonly buffer BrushState { Brush brush; };
 layout(std430, set = 0, binding = 16) readonly buffer Dyes { Dye dyes[]; };
+layout(std430, set = 0, binding = 18) readonly buffer Lives { Life lives[]; };
 layout(push_constant) uniform Pass { uint shadow; } pass;
 
 layout(location = 0) out vec3 outWorld;
@@ -32,7 +33,8 @@ float patches(vec2 p) {
 
 vec3 pointOf(uint strand, uint clump, int i) {
   vec3 p = positions[strand * uint(kPoints) + uint(i)].xyz;
-  if (ubo.style.w > 0.0 && clump != strand) {
+  bool together = lives[strand].falling == 0.0 && lives[clump].falling == 0.0;
+  if (ubo.style.w > 0.0 && clump != strand && together) {
     // Tips come together around the guide strand, like wet or dirty fur.
     float s = float(i) / float(kPoints - 1);
     vec3 own = p;
@@ -42,6 +44,7 @@ vec3 pointOf(uint strand, uint clump, int i) {
     float reach = distance(guideRoot, positions[strand * uint(kPoints)].xyz);
     float pull = ubo.style.w * smoothstep(0.1, 1.0, s) *
                  (1.0 - smoothstep(0.5, 1.2, reach / ubo.strand.x));
+    if (ubo.life.x > 0.0) pull *= clamp(lives[clump].growth, 0.0, 1.0);
     p = mix(own, guide, pull);
   }
   return p;
@@ -71,6 +74,14 @@ void main() {
 
   float radius = ubo.strand.y * mix(1.0, 1.0 - ubo.strand.z, s);
   if (isOwn()) radius *= 1.0 + 0.9 * dye.surface.x * ubo.plantMore.y;  // wires are thicker
+
+  if (ubo.life.x > 0.0) {
+    // Thin while it is young, and before it vanishes on the ground
+    Life life = lives[strand];
+    radius *= mix(0.5, 1.0, clamp(life.growth, 0.0, 1.0));
+    if (ubo.life.z > 0.5)
+      radius *= 1.0 - smoothstep(0.7, 1.0, life.landed / (kLies * (0.6 + 0.4 * root.random)));
+  }
 
   // Flowers and ears: thicker and of another color at the end of some strands
   float lot = fract(root.random * 97.31);

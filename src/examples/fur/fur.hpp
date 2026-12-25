@@ -23,7 +23,8 @@ enum class Step : int {
   kHairLight,     // light models for hair, shadows
   kStyle,         // clumps, curls, frizz, antialiasing
   kMaterial,      // wires, glass, glowing fibers on any model
-  kCount = kMaterial,
+  kLife,          // grow, fall out, grow again
+  kCount = kLife,
 };
 
 // How the fur looks and moves. The defaults are a soft coat.
@@ -67,7 +68,7 @@ struct Plant {
 };
 
 struct Options {
-  int step = static_cast<int>(Step::kCount);
+  int step = static_cast<int>(Step::kMaterial);
   // Empty: from the preset, or the default
   std::string preset;
   std::string model;
@@ -99,6 +100,11 @@ struct Options {
   float lightAngle = 35.f;
   float lightIntensity = 1.7f;
   bool fadeThin = true;
+
+  float growSeconds = 4.f;
+  float fallRate = 0.03f;  // part of all strands per second
+  bool growAgain = true;
+  bool startBare = true;
 
   int shellCount = 32;
   float shellDensity = 34.f;  // cells per unit
@@ -139,6 +145,7 @@ struct FurUbo {
   glm::vec4 plant{0.f};
   glm::vec4 plantColor{0.f};
   glm::vec4 plantMore{0.f};
+  glm::vec4 life{0.f};
 };
 
 struct RestVertex {
@@ -232,6 +239,9 @@ private:
   std::unique_ptr<vgeu::VgeuBuffer> vertexColorBuffer;
   std::unique_ptr<vgeu::VgeuBuffer> dyeBuffer;
   bool dyed = false;
+  std::unique_ptr<vgeu::VgeuBuffer> lifeBuffer;
+  int lifeStart = 1;         // 1: all start bare, 2: all are grown
+  float fallAllUntil = 0.f;  // time
   vk::PhysicalDeviceVulkan12Features features12;
 
   // Buffers

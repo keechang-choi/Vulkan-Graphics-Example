@@ -26,6 +26,13 @@ struct Dye {          // color and material of the model below a strand
   vec4 glow;
 };
 
+struct Life {
+  float growth;       // grown part of the length, below 0: waits
+  float falling;      // seconds since it fell out, 0: still has its root
+  float landed;       // seconds on the ground
+  float pad;
+};
+
 struct Brush {        // where the mouse touches the fur, written by pick.comp
   vec4 center;        // w: 1 if it does
   vec4 motion;        // since the last frame
@@ -59,6 +66,7 @@ layout(std140, set = 0, binding = 0) uniform FurUbo {
   vec4 plant;           // part of the strands with a head, its length, thickness, light through leaves
   vec4 plantColor;      // of the heads, w: 1: many colors
   vec4 plantMore;       // patches of other colors, difference between materials
+  vec4 life;            // seconds to grow (0: off), fall out per second, grow again, start
 } ubo;
 
 // Strands of the same material as the model below them
@@ -67,6 +75,9 @@ bool isOwn() { return ubo.surface.w > 1.5; }
 const float kBrushComb = 1.0;
 const float kBrushBlow = 2.0;
 const float kBrushTrim = 3.0;
+const float kBrushPluck = 4.0;
+const float kBrushGrow = 5.0;
+const float kLies = 4.0;  // seconds on the ground until it vanishes
 
 // One value in 0..1 from three
 float hash13(vec3 p) {

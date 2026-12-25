@@ -17,6 +17,7 @@
 | 5 | 털 전용 조명(Kajiya-Kay, Marschner)과 그림자 |
 | 6 | 뭉침, 곱슬, 잔털, 가는 끝, 픽셀보다 얇은 가닥 처리 |
 | 7 | 재질: 철, 금, 구리, 유리, 호박, 플라스틱, 네온, 기름막. 하늘(IBL)을 비추는 PBR |
+| 8 | 수명: 맨살에서 자라고, 빠져서 바닥에 떨어지고, 다시 자란다 |
 
 - 모델: `--model sphere|fox|apple|helmet|ship|torus|knot|cube|seashell`, 다른 파일은 `--model-file 경로.gltf`
 - 스타일: `--look soft|long|curly|wet|hedgehog|peach`, 여우 동작: `--animation -1..2`
@@ -26,7 +27,8 @@
 - 프리셋(7단계): `--preset steel-wool|iron-hedgehog|glass-urchin|gold-fox|copper-curls|neon-anemone|oil-helmet|grass-hills|mohawk-helmet|hairy-ship|amber-shell|plastic-brush|own-helmet|own-ship|flower-hills|wheat-field|reed-valley|alpine|hairy-planet`
 - `--dye 0..1`: 다른 재질의 가닥에도 모델의 텍스처 색을 섞는다 (`--model apple --material glass --dye 1`). `--vary 0..1`: `own`에서 부위별 차이의 크기
 - 마우스(4단계부터): 왼쪽 빗기, 오른쪽 불기, 가운데 자르기. 왼쪽 버튼의 역할은 UI에서 바꾼다. "grow back"이 원래대로 되돌린다
-- `--brush comb|blow|trim`: 창 없이 실행할 때 붓이 스스로 움직인다
+- 수명(8단계): `--grow-seconds 4 --fall-rate 0.03 --grow-again 1 --start-bare 1`. 왼쪽 버튼에 "pluck"(뽑기)과 "grow"(자라게 하기)가 더 생긴다. UI의 "all fall out"은 털갈이
+- `--brush comb|blow|trim|pluck|grow`: 창 없이 실행할 때 붓이 스스로 움직인다
 
 ## 한 프레임
 
@@ -53,12 +55,13 @@ composite        톤 매핑과 UI
 - **유리 가닥** (`shadeCylinder`): 단면은 원이다. 빛은 들어갈 때와 나올 때 같은 각도로 꺾이고, 가닥 방향 성분은 그대로다. 비스듬한 빛은 굴절률을 `sqrt(n² - sin²θ) / cosθ`로 바꾸면(Bravais) 2D 문제로 풀린다. 지나온 길이만큼 색이 짙어진다.
 
 - **모델의 재질을 물려받기** (`dye.comp`, `--material own`): 시작할 때 한 번, 가닥마다 뿌리 자리의 색·금속성·거칠기·발광을 텍스처에서 읽어 저장한다. 금속 위에는 짧고 굵고 뻣뻣한 철사가, 천 위에는 긴 털이 난다. 재질이 여러 개인 모델은 텍스처 배열과 정점마다 둔 재질 번호로 처리한다. 구멍(alpha)에는 나지 않는다.
+- **수명** (`live`, `strand_sim.comp`): 가닥마다 자란 정도, 빠진 뒤의 시간, 바닥에 닿은 시간을 저장한다. 빠진 가닥은 첫 점도 자유로워져 떨어지고, 공기 저항은 털에서 크고 철사에서 작다.
 - **풀** (`applyGrass`, `strand.vert`): 풀잎도 가닥이다. 일부 가닥은 끝을 굵게 하고 다른 색을 칠해 꽃이나 이삭으로 만든다. 잎은 얇아서 빛을 등지면 밝게 비친다.
 - **지형** (`terrain.hpp`): noise를 크기를 바꿔 가며 더한 높이. 높이와 기울기로 흙·바위·모래·눈·물을 정하고, 풀이 자랄 만한 정도를 정점에 함께 저장한다.
 
 ## 한계
 
-재질의 반사와 굴절은 하늘과 바닥만 본다. 다른 가닥이나 몸은 비치지 않고, 그쪽을 향한 광선에는 어림한 색을 쓴다. 유리 가닥은 서로 비쳐 보이지 않는다.
+재질의 반사와 굴절은 하늘과 바닥만 본다. 다른 가닥이나 몸은 비치지 않고, 그쪽을 향한 광선에는 어림한 색을 쓴다. 유리 가닥은 서로 비쳐 보이지 않는다. 떨어지는 가닥은 바닥에만 닿고, 몸이나 지형, 다른 가닥은 통과한다.
 
 
 가닥끼리는 부딪히지 않고, 몸과의 충돌은 뿌리 주변을 평면으로 본 근사다. shell의 무늬는 텍스처 좌표 대신 3D 격자로 만들어서, 가까이 보면 격자 방향이 드러난다.
