@@ -2,12 +2,14 @@
 #extension GL_GOOGLE_include_directive : require
 #include "fur.glsl"
 #include "light.glsl"
+#include "material.glsl"
 
 layout(location = 0) in vec3 inWorld;
 layout(location = 1) in vec3 inTangent;
 layout(location = 2) flat in vec3 inNormal;
 layout(location = 3) in vec3 inColor;
 layout(location = 4) in vec2 inAlongAlpha;
+layout(location = 5) in float inAcross;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -21,5 +23,10 @@ void main() {
   }
   if (mask == 0) discard;
   gl_SampleMask[0] = mask;
+  if (ubo.surface.w > 0.5) {
+    outColor = vec4(shadeMaterial(inWorld, normalize(inTangent), inNormal, inAcross,
+                                  inAlongAlpha.y < 1.0, inColor, inAlongAlpha.x), 1.0);
+    return;
+  }
   outColor = vec4(shadeHair(inWorld, normalize(inTangent), inNormal, inColor, inAlongAlpha.x), 1.0);
 }

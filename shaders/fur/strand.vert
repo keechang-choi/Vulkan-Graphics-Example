@@ -17,6 +17,7 @@ layout(location = 1) out vec3 outTangent;
 layout(location = 2) flat out vec3 outNormal;
 layout(location = 3) out vec3 outColor;
 layout(location = 4) out vec2 outAlongAlpha;
+layout(location = 5) out float outAcross;
 
 vec3 pointOf(uint strand, uint clump, int i) {
   vec3 p = positions[strand * uint(kPoints) + uint(i)].xyz;
@@ -78,7 +79,13 @@ void main() {
     gl_Position = ubo.projection * ubo.view * vec4(p, 1.0);
   }
 
+  // Nothing grows here.
+  if (distance(positions[strand * uint(kPoints)].xyz, positions[strand * uint(kPoints) + 1].xyz) <
+      1e-4)
+    gl_Position = vec4(0.0);
+
   outWorld = p;
+  outAcross = float(2 * side - 1);
   outTangent = T;
   outAlongAlpha = vec2(s, alpha);
   outColor = furColor(uv, s, root.random);

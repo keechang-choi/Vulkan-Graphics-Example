@@ -21,10 +21,32 @@ vec3 restPoint(vec3 root, vec3 direction, vec3 side, vec3 side2, float len,
   vec3 p = root + direction * len * s;
   float grow = smoothstep(0.0, 0.35, s);  // none at the skin
   float angle = 6.2831853 * (ubo.style.y * s + random);
-  p += ubo.style.x * grow * (side * cos(angle) + side2 * sin(angle));
+  float curl = ubo.style.x * min(len / (0.02 * ubo.strand.x), 1.0);
+  p += curl * grow * (side * cos(angle) + side2 * sin(angle));
   vec3 noise = hash33(vec3(random * 917.0, float(i) * 3.1, random * 131.0)) - 0.5;
   p += ubo.style.z * len * grow * noise;
   return p;
+}
+
+// Where fur grows, as a factor of its length
+float grows(vec3 rest, vec3 normal) {
+  float size = ubo.lay.z;
+  int pattern = int(ubo.lay.y);
+  if (pattern == 1) return smoothstep(0.1, 0.4, -normal.y);  // top
+  if (pattern == 2) return step(0.0, sin(rest.y * 6.2831853 / size));  // stripes
+  if (pattern == 3) {  // spots: near a random point of each cell
+    vec3 p = rest / size;
+    vec3 cell = floor(p);
+    float nearest = 1.0;
+    for (int i = 0; i < 27; i++) {
+      vec3 c = cell + vec3(i % 3, i / 3 % 3, i / 9) - 1.0;
+      nearest = min(nearest, distance(p, c + hash33(c + 31.0)));
+    }
+    return smoothstep(0.5, 0.35, nearest);
+  }
+  if (pattern == 4)  // mohawk
+    return smoothstep(0.3, 0.0, abs(rest.x) / size) * smoothstep(0.6, -0.1, normal.y);
+  return 1.0;
 }
 
 void main() {
@@ -47,6 +69,11 @@ void main() {
   vec3 bitangent = cross(normal, tangent);
 
   float len = max(ubo.strand.x * skinPoint.w * (1.0 - ubo.strand.w * root.random), 1e-4);
+
+  if (ubo.lay.y > 0.5) {
+    vec3 rest = w * a.restPosition.xyz + root.u * b.restPosition.xyz + root.v * c.restPosition.xyz;
+    len = max(len * grows(rest, normal), 1e-4);
+  }
 
   // Brush
   float mode = ubo.brush.z;

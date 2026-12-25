@@ -2,7 +2,7 @@
 
 ## 개요
 
-구, 여우, 사과에 털을 입힌다. 털을 층으로 흉내 내는 **shell**과, 진짜 곡선을 compute shader로 움직이는 **strand**를 같은 장면에서 비교한다.
+구, 여우, 사과, 헬멧, 배, 수식으로 만든 도형, 그리고 임의의 glTF에 털을 입힌다. 털을 층으로 흉내 내는 **shell**과, 진짜 곡선을 compute shader로 움직이는 **strand**를 같은 장면에서 비교한다.
 
 ```
 .\dev run fur -Config Release --step 6 --model fox --look soft
@@ -16,8 +16,12 @@
 | 4 | strand를 compute shader로 시뮬레이션한다. 마우스로 다듬을 수 있다 |
 | 5 | 털 전용 조명(Kajiya-Kay, Marschner)과 그림자 |
 | 6 | 뭉침, 곱슬, 잔털, 가는 끝, 픽셀보다 얇은 가닥 처리 |
+| 7 | 재질: 철, 금, 구리, 유리, 호박, 플라스틱, 네온, 기름막. 하늘(IBL)을 비추는 PBR |
 
-- 모델: `--model sphere|fox|apple`, 스타일: `--look soft|long|curly|wet|hedgehog|peach`, 여우 동작: `--animation -1..2`
+- 모델: `--model sphere|fox|apple|helmet|ship|torus|knot|cube|hills|seashell`, 다른 파일은 `--model-file 경로.gltf`
+- 스타일: `--look soft|long|curly|wet|hedgehog|peach`, 여우 동작: `--animation -1..2`
+- 재질(7단계): `--material hair|iron|gold|copper|glass|amber|plastic|neon|oil`, 털이 나는 곳: `--pattern all|top|stripes|spots|mohawk`
+- 프리셋(7단계): `--preset steel-wool|iron-hedgehog|glass-urchin|gold-fox|copper-curls|neon-anemone|oil-helmet|grass-hills|mohawk-helmet|hairy-ship|amber-shell|plastic-brush`
 - 마우스(4단계부터): 왼쪽 빗기, 오른쪽 불기, 가운데 자르기. 왼쪽 버튼의 역할은 UI에서 바꾼다. "grow back"이 원래대로 되돌린다
 - `--brush comb|blow|trim`: 창 없이 실행할 때 붓이 스스로 움직인다
 
@@ -42,7 +46,13 @@ composite        톤 매핑과 UI
 - **털 속 그림자** (`lightVisibility`): 빛이 처음 만난 가닥에서 얼마나 깊은지로 빛을 줄인다. 가닥을 하나씩 세지 않는 근사다.
 - **얇은 가닥** (`strand.frag`): 폭을 1픽셀로 유지하고 투명하게 만든다. 정렬 대신 샘플마다 확률로 덮는다.
 
+- **원기둥으로 본 재질** (`material.glsl`): 띠의 폭 방향 위치 `h`(-1~1)로 원기둥의 법선을 되살리고, 그 법선으로 GGX와 IBL을 계산한다. 가닥이 한 픽셀보다 얇으면 법선 셋의 평균을 쓴다.
+- **유리 가닥** (`shadeCylinder`): 단면은 원이다. 빛은 들어갈 때와 나올 때 같은 각도로 꺾이고, 가닥 방향 성분은 그대로다. 비스듬한 빛은 굴절률을 `sqrt(n² - sin²θ) / cosθ`로 바꾸면(Bravais) 2D 문제로 풀린다. 지나온 길이만큼 색이 짙어진다.
+
 ## 한계
+
+재질의 반사와 굴절은 하늘과 바닥만 본다. 다른 가닥이나 몸은 비치지 않고, 그쪽을 향한 광선에는 어림한 색을 쓴다. 유리 가닥은 서로 비쳐 보이지 않는다.
+
 
 가닥끼리는 부딪히지 않고, 몸과의 충돌은 뿌리 주변을 평면으로 본 근사다. shell의 무늬는 텍스처 좌표 대신 3D 격자로 만들어서, 가까이 보면 격자 방향이 드러난다.
 

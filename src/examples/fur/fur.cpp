@@ -1,5 +1,6 @@
 #include "fur.hpp"
 
+#include "surfaces.hpp"
 #include "vgeu_random.hpp"
 
 // std
@@ -26,8 +27,42 @@ constexpr vk::Format kShadowFormat = vk::Format::eD32Sfloat;
 const char* const kStepNames[] = {
     "1 shells",     "2 shaded shells",     "3 strands",
     "4 simulation", "5 light and shadows", "6 clumps, curls, thin tips",
+    "7 materials",
 };
-const std::vector<std::string> kModels{"sphere", "fox", "apple"};
+// The files of the models. Those without one are in surfaces.hpp.
+struct ModelFile {
+  std::string name;
+  std::string path;
+  float angle = 0.f;  // about the vertical axis, to show its good side
+  bool lies = false;  // on its side in the file
+};
+const std::vector<ModelFile> kModelFiles{
+    {"sphere", "/models/sphere/smooth_sphere.gltf"},
+    {"fox", "/models/fox-normal/fox-normal.gltf", 125.f},
+    {"apple", "/models/apple/food_apple_01_4k.gltf"},
+    {"helmet", "/models/DamagedHelmet/glTF/DamagedHelmet.gltf", 200.f, true},
+    {"ship", "/models/dutch_ship_medium_1k/dutch_ship_medium_1k.gltf", 60.f},
+    {"torus", ""},
+    {"knot", ""},
+    {"cube", ""},
+    {"hills", ""},
+    {"seashell", ""},
+};
+const std::vector<std::string> kModels = [] {
+  std::vector<std::string> names;
+  for (const ModelFile& file : kModelFiles) names.push_back(file.name);
+  return names;
+}();
+const std::vector<std::string> kMaterials{"hair",    "iron",  "gold",
+                                          "copper",  "glass", "amber",
+                                          "plastic", "neon",  "oil"};
+const std::vector<std::string> kPatterns{"all", "top", "stripes", "spots",
+                                         "mohawk"};
+const std::vector<std::string> kPresets{
+    "none",         "steel-wool",    "iron-hedgehog", "glass-urchin",
+    "gold-fox",     "copper-curls",  "neon-anemone",  "oil-helmet",
+    "grass-hills",  "mohawk-helmet", "hairy-ship",    "amber-shell",
+    "plastic-brush"};
 const std::vector<std::string> kLooks{"soft", "long",     "curly",
                                       "wet",  "hedgehog", "peach"};
 const std::vector<std::string> kBrushes{"none", "comb", "blow", "trim"};
@@ -108,12 +143,19 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--step", opts.step, "Learning step, see docs/12_fur.md")
       ->check(CLI::Range(1, static_cast<int>(Step::kCount)))
       ->capture_default_str();
-  app.add_option("--model", opts.model)
-      ->check(CLI::IsMember(kModels))
-      ->capture_default_str();
+  app.add_option("--model", opts.model)->check(CLI::IsMember(kModels));
+  app.add_option("--model-file", opts.modelFile, "Any glTF file instead")
+      ->check(CLI::ExistingFile);
+  app.add_option("--preset", opts.preset,
+                 "Model, look and material together. The options for these "
+                 "replace a part of it")
+      ->check(CLI::IsMember(kPresets));
+  app.add_option("--material", opts.material, "What the strands are made of")
+      ->check(CLI::IsMember(kMaterials));
+  app.add_option("--pattern", opts.pattern, "Where they grow")
+      ->check(CLI::IsMember(kPatterns));
   app.add_option("--look", opts.look, "Preset of the fur parameters")
-      ->check(CLI::IsMember(kLooks))
-      ->capture_default_str();
+      ->check(CLI::IsMember(kLooks));
   app.add_option("--brush", opts.brush, "Brush that moves by itself")
       ->check(CLI::IsMember(kBrushes))
       ->capture_default_str();
@@ -126,7 +168,7 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "1: Kajiya-Kay, 2: Marschner")
       ->check(CLI::Range(1, 2));
   app.add_option("--shadow", opts.shadow)->check(CLI::Range(0.f, 1.f));
-  app.add_option("--strands", opts.style.strandCount)
+  app.add_option("--strands", opts.strandCount)
       ->check(CLI::Range(1, int(kMaxStrands)));
 }
 
@@ -135,14 +177,195 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
     opts = *options;
     return;
   }
-  const int strandCount = opts.style.strandCount;
-  opts.style = createStyle(opts.look);
-  if (strandCount != FurStyle{}.strandCount)
-    opts.style.strandCount = strandCount;
+  const Options given = opts;
+  applyPreset();
+  if (!given.model.empty()) opts.model = given.model;
+  if (!given.look.empty() && given.look != opts.look) {
+    opts.look = given.look;
+    applyLook();
+    applyMaterial();
+  }
+  if (!given.material.empty() && given.material != opts.material) {
+    opts.material = given.material;
+    applyLook();
+    applyMaterial();
+  }
+  if (!given.pattern.empty()) opts.pattern = given.pattern;
+  if (given.strandCount > 0) opts.style.strandCount = given.strandCount;
+}
+
+void VgeExample::applyLook() { opts.style = createStyle(opts.look); }
+
+// Colors and light, and how the strands move: steel springs back, glass does
+// not bend at all.
+void VgeExample::applyMaterial() {
+  FurStyle& style = opts.style;
+  StrandMaterial& m = opts.strandMaterial;
+  const std::string& name = opts.material;
+  m = StrandMaterial{};
+  const Options defaults;
+  opts.rootColor = defaults.rootColor;
+  opts.tipColor = defaults.tipColor;
+  opts.textureAmount = 1.f;
+  opts.randomColor = 0.5f;
+  opts.roughness = defaults.roughness;
+  if (name == "hair") return;
+
+  m.hair = false;
+  opts.textureAmount = 0.f;
+  opts.randomColor = 0.15f;
+  const auto color = [&](glm::vec3 root, glm::vec3 tip) {
+    opts.rootColor = root;
+    opts.tipColor = tip;
+  };
+  // Wires and rods are thicker than hair, or their shape could not be seen.
+  const auto thick = [&](float radius, int count) {
+    style.radius = std::max(style.radius, radius);
+    style.strandCount = std::min(style.strandCount, count);
+  };
+  if (name == "iron" || name == "gold" || name == "copper") {
+    m.metallic = 1.f;
+    thick(0.003f, 45000);
+    style.stiffness = std::max(style.stiffness, 0.35f);
+    style.damping = 0.02f;  // swings for a while
+    style.gravity *= 0.5f;
+    style.frizz *= 0.5f;
+    if (name == "iron") {
+      color({0.42f, 0.41f, 0.40f}, {0.62f, 0.63f, 0.64f});
+      opts.roughness = 0.35f;
+    } else if (name == "gold") {
+      color({0.80f, 0.50f, 0.16f}, {1.f, 0.77f, 0.34f});
+      opts.roughness = 0.2f;
+    } else {
+      color({0.55f, 0.22f, 0.13f}, {0.95f, 0.64f, 0.54f});
+      opts.roughness = 0.25f;
+    }
+  } else if (name == "glass" || name == "amber") {
+    m.transmission = 1.f;
+    thick(0.006f, 14000);
+    style.stiffness = 0.85f;
+    style.gravity = 0.f;
+    style.frizz = 0.f;
+    opts.roughness = 0.04f;
+    if (name == "glass")
+      color({0.80f, 0.92f, 0.90f}, {0.97f, 1.f, 1.f});
+    else
+      color({0.70f, 0.18f, 0.02f}, {1.f, 0.62f, 0.12f});
+  } else if (name == "plastic") {
+    thick(0.004f, 30000);
+    style.stiffness = std::max(style.stiffness, 0.3f);
+    opts.roughness = 0.25f;
+    color({0.02f, 0.12f, 0.45f}, {0.05f, 0.45f, 0.85f});
+  } else if (name == "neon") {
+    m.glow = 5.f;
+    thick(0.0035f, 25000);
+    opts.roughness = 0.3f;
+    color({0.02f, 0.10f, 0.30f}, {0.15f, 0.9f, 1.f});
+  } else if (name == "oil") {
+    m.metallic = 0.6f;
+    m.thinFilm = 1.f;
+    thick(0.0028f, 50000);
+    opts.roughness = 0.2f;
+    color({0.02f, 0.02f, 0.03f}, {0.05f, 0.05f, 0.06f});
+  }
+}
+
+void VgeExample::applyPreset() {
+  const std::string& name = opts.preset;
+  FurStyle& style = opts.style;
+  const auto use = [&](const char* model, const char* look,
+                       const char* material, const char* pattern = "all") {
+    opts.model = model;
+    opts.look = look;
+    opts.material = material;
+    opts.pattern = pattern;
+    applyLook();
+    applyMaterial();
+  };
+  use("fox", "soft", "hair");
+  if (name == "steel-wool") {
+    use("sphere", "curly", "iron");
+    style.curlRadius = 0.035f;
+    style.radius = 0.0022f;
+    style.strandCount = 60000;
+    style.clump = 0.f;
+    style.frizz = 0.15f;
+  } else if (name == "iron-hedgehog") {
+    use("apple", "hedgehog", "iron");
+    style.length = 0.45f;
+    style.radius = 0.008f;
+    style.strandCount = 5000;
+    style.lay = 0.5f;
+  } else if (name == "glass-urchin") {
+    use("sphere", "hedgehog", "glass");
+    style.length = 0.75f;
+    style.radius = 0.02f;
+    style.strandCount = 1100;
+    style.taper = 0.6f;
+    style.lay = 0.f;
+  } else if (name == "gold-fox") {
+    use("fox", "soft", "gold");
+  } else if (name == "copper-curls") {
+    use("knot", "curly", "copper");
+    style.radius = 0.0045f;
+    style.strandCount = 16000;
+    style.clump = 0.f;
+    style.curlRadius = 0.028f;
+  } else if (name == "neon-anemone") {
+    use("torus", "long", "neon");
+    style.gravity = -3.f;  // like under water
+    style.clump = 0.1f;
+    style.strandCount = 9000;
+    style.radius = 0.005f;
+  } else if (name == "oil-helmet") {
+    use("helmet", "soft", "oil");
+  } else if (name == "grass-hills") {
+    use("hills", "soft", "plastic", "top");
+    style.length = 0.3f;
+    style.radius = 0.0045f;
+    style.strandCount = 70000;
+    style.lay = 0.f;
+    style.taper = 1.f;
+    style.gravity = 3.f;
+    opts.rootColor = {0.03f, 0.08f, 0.01f};
+    opts.tipColor = {0.25f, 0.45f, 0.06f};
+    opts.randomColor = 0.8f;
+    opts.roughness = 0.5f;
+  } else if (name == "mohawk-helmet") {
+    use("helmet", "long", "hair", "mohawk");
+    style.length = 0.6f;
+    style.stiffness = 0.5f;
+    style.gravity = 0.f;
+    style.lay = 0.1f;
+    style.radius = 0.003f;
+    opts.randomColor = 0.8f;
+    opts.textureAmount = 0.f;
+    opts.rootColor = {0.25f, 0.01f, 0.02f};
+    opts.tipColor = {0.9f, 0.08f, 0.05f};
+  } else if (name == "hairy-ship") {
+    use("ship", "soft", "hair");
+    style.length = 0.12f;
+  } else if (name == "amber-shell") {
+    use("seashell", "hedgehog", "amber");
+    style.length = 0.25f;
+    style.radius = 0.008f;
+    style.strandCount = 7000;
+    style.lay = 0.f;
+  } else if (name == "plastic-brush") {
+    use("cube", "hedgehog", "plastic", "stripes");
+    style.length = 0.35f;
+    style.lay = 0.f;
+    style.strandCount = 30000;
+  }
+}
+
+bool VgeExample::usesMaterial() const {
+  return opts.step >= static_cast<int>(Step::kMaterial) &&
+         !opts.strandMaterial.hair;
 }
 
 void VgeExample::initVulkan() {
-  if (opts.model == "fox")
+  if (opts.model == "fox" && opts.modelFile.empty())
     camera.setViewTarget(glm::vec3{0.35f, -1.95f, -4.0f},
                          glm::vec3{0.05f, -0.95f, 0.f});
   else
@@ -167,6 +390,13 @@ void VgeExample::prepare() {
   createBuffers();
   createShadowMap();
   createSceneTarget();
+  sky = std::make_unique<vgeu::IBLBaker>(
+      device, globalAllocator->getAllocator(), queue, commandPool);
+  vgeu::IBLBakeConfig skyConfig;
+  skyConfig.hdrPath =
+      getAssetsPath() + "/textures/hdr/tree_lined_driveway_4k.hdr";
+  skyConfig.commonShadersPath = getShadersPath() + "/common";
+  sky->bake(skyConfig);
   createDescriptors();
   createPipelines();
   queryPool = vk::raii::QueryPool(
@@ -179,12 +409,14 @@ void VgeExample::prepare() {
 // Model and roots
 
 void VgeExample::loadModel() {
-  const bool fox = opts.model == "fox";
+  const bool fox = opts.model == "fox" && opts.modelFile.empty();
+  const ModelFile& file = kModelFiles[indexOf(kModels, opts.model)];
+  const bool computed = opts.modelFile.empty() && file.path.empty();
+  // A computed surface needs the texture of some file, an empty one.
   const std::string path =
-      getAssetsPath() + (fox ? "/models/fox-normal/fox-normal.gltf"
-                         : opts.model == "apple"
-                             ? "/models/apple/food_apple_01_4k.gltf"
-                             : "/models/sphere/smooth_sphere.gltf");
+      !opts.modelFile.empty()
+          ? opts.modelFile
+          : getAssetsPath() + (computed ? kModelFiles[0].path : file.path);
   vgeu::FileLoadingFlags flags{};
   if (!fox) flags = vgeu::FileLoadingFlagBits::kPreTransformVertices;
   model = std::make_unique<vgeu::glTF::Model>(
@@ -192,6 +424,28 @@ void VgeExample::loadModel() {
       MAX_CONCURRENT_FRAMES);
   std::vector<vgeu::glTF::Vertex> vertices;
   model->loadFromFile(path, flags, 1.f, &vertices, &indices);
+  if (computed) {
+    const Surface surface = createSurface(opts.model);
+    vertices.clear();
+    indices = surface.indices;
+    for (const SurfacePoint& point : surface.points) {
+      vgeu::glTF::Vertex vertex{};
+      vertex.pos = glm::vec4(point.position, 1.f);
+      vertex.normal = glm::vec4(point.normal, 0.f);
+      vertex.uv = point.uv;
+      vertices.push_back(vertex);
+    }
+  } else if (opts.modelFile.empty() && file.lies) {
+    for (auto& vertex : vertices) {
+      vertex.pos = glm::vec4(vertex.pos.y, -vertex.pos.z, -vertex.pos.x, 1.f);
+      vertex.normal =
+          glm::vec4(vertex.normal.y, -vertex.normal.z, -vertex.normal.x, 0.f);
+    }
+  }
+  // There is one texture for all strands. With several materials it would be
+  // the wrong one for most of them.
+  hasTexture = !computed && model->getMaterials().size() <= 2 &&
+               (opts.model != "sphere" || !opts.modelFile.empty());
 
   // Every model gets the same size. In the files up is +y, here it is -y.
   glm::vec3 low{std::numeric_limits<float>::max()}, high{-low};
@@ -200,11 +454,14 @@ void VgeExample::loadModel() {
     high = glm::max(high, glm::vec3(vertex.pos));
   }
   const glm::vec3 center = 0.5f * (low + high);
-  const float scale = 2.f / (high.y - low.y);
+  const float width = std::max(high.x - low.x, high.z - low.z);
+  const float scale =
+      2.f / (fox ? high.y - low.y : std::max(high.y - low.y, 0.7f * width));
   const float bottom = fox ? 0.f : -0.25f;
   modelMatrix = glm::translate(glm::mat4{1.f}, glm::vec3{0.f, bottom, 0.f});
-  modelMatrix = glm::rotate(modelMatrix, glm::radians(fox ? 125.f : 0.f),
-                            glm::vec3{0.f, 1.f, 0.f});
+  modelMatrix = glm::rotate(
+      modelMatrix, glm::radians(opts.modelFile.empty() ? file.angle : 0.f),
+      glm::vec3{0.f, 1.f, 0.f});
   modelMatrix = glm::scale(modelMatrix, glm::vec3{scale, -scale, scale});
   modelMatrix = glm::translate(
       modelMatrix, glm::vec3{-center.x, -low.y, -center.z + (fox ? 8.f : 0.f)});
@@ -213,7 +470,7 @@ void VgeExample::loadModel() {
   // tear apart, and the strands would leave a gap. Vertices in the same place
   // get the same normal here, the average of their triangles.
   using Key = std::tuple<int, int, int>;
-  const float grid = 1e4f / (high.y - low.y);
+  const float grid = 5e3f * scale;
   const auto keyOf = [&](const glm::vec4& p) {
     return Key(std::lround(p.x * grid), std::lround(p.y * grid),
                std::lround(p.z * grid));
@@ -506,7 +763,11 @@ void VgeExample::createDescriptors() {
                                  {Type::eCombinedImageSampler, all},
                                  {Type::eCombinedImageSampler, all},
                                  {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all}},
+                                 {Type::eStorageBuffer, all},
+                                 {Type::eCombinedImageSampler, all},
+                                 {Type::eCombinedImageSampler, all},
+                                 {Type::eCombinedImageSampler, all},
+                                 {Type::eCombinedImageSampler, all}},
       MAX_CONCURRENT_FRAMES);
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     descriptors->write(i, 0, uniformBuffers[i]->descriptorInfo());
@@ -524,6 +785,14 @@ void VgeExample::createDescriptors() {
       8, shadowMap->descriptorImageInfo(
              *shadowSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
   descriptors->writeAll(9, restVertexBuffer->descriptorInfo());
+  uint32_t binding = 11;
+  for (const vgeu::VgeuImage* map : {&sky->envCubemap(), &sky->irradianceMap(),
+                                     &sky->prefilteredMap(), &sky->brdfLut()}) {
+    descriptors->writeAll(
+        binding++,
+        vk::DescriptorImageInfo(*sky->iblSampler(), *map->getImageView(),
+                                vk::ImageLayout::eShaderReadOnlyOptimal));
+  }
 
   compositeDescriptors = std::make_unique<vgeu::DescriptorTable>(
       device,
@@ -563,6 +832,7 @@ void VgeExample::createPipelines() {
   };
   pipelines.body = graphics("body.vert.spv", "body.frag.spv");
   pipelines.shell = graphics("shell.vert.spv", "shell.frag.spv");
+  pipelines.sky = graphics("sky.vert.spv", "sky.frag.spv");
   info.topology = vk::PrimitiveTopology::eTriangleStrip;
   pipelines.ground = graphics("ground.vert.spv", "ground.frag.spv");
   info.topology = vk::PrimitiveTopology::eTriangleList;
@@ -646,8 +916,8 @@ void VgeExample::updateUniforms() {
                              -glm::dot(forward, origin) / (2.f * radius), 1.f);
   ubo.lightViewProjection = lightMatrix;
 
-  const bool texture = opts.model != "sphere";
-  ubo.rootColor = glm::vec4(opts.rootColor, texture ? opts.textureAmount : 0.f);
+  ubo.rootColor =
+      glm::vec4(opts.rootColor, hasTexture ? opts.textureAmount : 0.f);
   ubo.tipColor = glm::vec4(
       opts.tipColor, step >= Step::kShadedShells ? opts.randomColor : 0.f);
   ubo.strand = glm::vec4(style.length, style.radius, styled ? style.taper : 0.f,
@@ -669,7 +939,20 @@ void VgeExample::updateUniforms() {
                           styled && opts.fadeThin ? 1.f : 0.f);
   ubo.shell = glm::vec4(opts.shellCount, opts.shellDensity, opts.shellThickness,
                         step == Step::kShells ? 0.f : 1.f);
-  ubo.lay = glm::vec4(step == Step::kShells ? 0.f : style.lay, 0.f, 0.f, 0.f);
+  ubo.lay = glm::vec4(
+      step == Step::kShells ? 0.f : style.lay,
+      step >= Step::kMaterial ? indexOf(kPatterns, opts.pattern) : 0,
+      opts.patternSize,
+      hasTexture && step >= Step::kMaterial && opts.pattern != "all" ? 1.f
+                                                                     : 0.f);
+  const StrandMaterial& m = opts.strandMaterial;
+  const bool material = usesMaterial();
+  ubo.material =
+      material ? glm::vec4(m.metallic, m.transmission, m.refraction, m.glow)
+               : glm::vec4(0.f);
+  ubo.surface =
+      glm::vec4(m.thinFilm, opts.skyIntensity,
+                material && opts.showSky ? 1.f : 0.f, material ? 1.f : 0.f);
 
   const glm::vec2 ndc = 2.f * brushPosition / glm::vec2(width, height) - 1.f;
   const glm::vec3 direction = glm::mat3(camera.getInverseView()) *
@@ -688,7 +971,7 @@ void VgeExample::updateUniforms() {
 
   SkinData skin;
   skin.model = modelMatrix;
-  if (opts.model == "fox") {
+  if (opts.model == "fox" && opts.modelFile.empty()) {
     model->updateAnimation(currentFrameIndex, opts.animation, animationTime,
                            true);
     std::vector<vgeu::glTF::MeshMatricesData> matrices;
@@ -868,6 +1151,10 @@ void VgeExample::recordScene(const vk::raii::CommandBuffer& cmd) {
       vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute, 0,
       0u);
   const uint32_t indexCount = static_cast<uint32_t>(indices.size());
+  if (ubo.surface.z > 0.f) {
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.sky);
+    cmd.draw(3, 1, 0, 0);
+  }
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.ground);
   cmd.draw(4, 1, 0, 0);
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.body);
@@ -899,10 +1186,34 @@ void VgeExample::onUpdateUIOverlay() {
     opts.step = stepIndex + 1;
     resetStrands = true;
   }
-  if (combo("model", kModels, opts.model)) restart = true;
-  if (combo("look", kLooks, opts.look)) {
-    style = createStyle(opts.look);
+  if (opts.step >= static_cast<int>(Step::kMaterial) &&
+      combo("preset", kPresets, opts.preset)) {
+    const std::string before = opts.model;
+    const bool fromFile = !opts.modelFile.empty();
+    opts.modelFile.clear();
+    applyPreset();
     resetStrands = true;
+    if (opts.model != before || fromFile) restart = true;
+  }
+  if (combo("model", kModels, opts.model)) {
+    opts.modelFile.clear();
+    restart = true;
+  }
+  if (combo("look", kLooks, opts.look)) {
+    applyLook();
+    applyMaterial();
+    resetStrands = true;
+  }
+  if (opts.step >= static_cast<int>(Step::kMaterial)) {
+    if (combo("material", kMaterials, opts.material)) {
+      applyLook();
+      applyMaterial();
+      resetStrands = true;
+    }
+    if (combo("grows", kPatterns, opts.pattern)) resetStrands = true;
+    if (opts.pattern != "all" &&
+        ImGui::SliderFloat("pattern size", &opts.patternSize, 0.05f, 1.5f))
+      resetStrands = true;
   }
   if (opts.model == "fox") {
     int animation = opts.animation + 1;
@@ -932,7 +1243,19 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::SliderFloat("thickness", &opts.shellThickness, 0.05f, 0.7f);
   } else {
     ImGui::SliderInt("strands", &style.strandCount, 1000, kMaxStrands);
-    ImGui::SliderFloat("radius", &style.radius, 0.0003f, 0.01f, "%.4f");
+    ImGui::SliderFloat("radius", &style.radius, 0.0003f, 0.03f, "%.4f");
+  }
+  if (usesMaterial() &&
+      ImGui::CollapsingHeader("material", ImGuiTreeNodeFlags_DefaultOpen)) {
+    StrandMaterial& m = opts.strandMaterial;
+    ImGui::SliderFloat("metal", &m.metallic, 0.f, 1.f);
+    ImGui::SliderFloat("clear", &m.transmission, 0.f, 1.f);
+    ImGui::SliderFloat("refraction", &m.refraction, 1.01f, 2.5f);
+    ImGui::SliderFloat("rough", &opts.roughness, 0.04f, 1.f);
+    ImGui::SliderFloat("glow", &m.glow, 0.f, 20.f);
+    ImGui::SliderFloat("oil film", &m.thinFilm, 0.f, 1.f);
+    ImGui::SliderFloat("sky light", &opts.skyIntensity, 0.f, 3.f);
+    ImGui::Checkbox("show the sky", &opts.showSky);
   }
   if (ImGui::CollapsingHeader("shape", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::SliderFloat("length", &style.length, 0.02f, 1.f);
@@ -948,7 +1271,7 @@ void VgeExample::onUpdateUIOverlay() {
     }
   }
   if (step >= Step::kShadedShells && ImGui::CollapsingHeader("movement")) {
-    ImGui::SliderFloat("gravity", &style.gravity, 0.f, 20.f);
+    ImGui::SliderFloat("gravity", &style.gravity, -10.f, 20.f);
     ImGui::SliderFloat("stiffness", &style.stiffness, 0.f, 0.9f);
     ImGui::SliderFloat("damping", &style.damping, 0.f, 0.5f);
     ImGui::SliderFloat("inertia", &style.inertia, 0.f, 1.f);
@@ -969,7 +1292,7 @@ void VgeExample::onUpdateUIOverlay() {
   if (ImGui::CollapsingHeader("color")) {
     ImGui::ColorEdit3("root", &opts.rootColor.x);
     ImGui::ColorEdit3("tip", &opts.tipColor.x);
-    if (opts.model != "sphere")
+    if (hasTexture)
       ImGui::SliderFloat("texture", &opts.textureAmount, 0.f, 1.f);
     ImGui::SliderFloat("random", &opts.randomColor, 0.f, 1.f);
   }

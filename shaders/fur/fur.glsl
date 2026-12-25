@@ -47,7 +47,9 @@ layout(std140, set = 0, binding = 0) uniform FurUbo {
   vec4 mouseDirection;  // w: 1 if it was pressed right now
   vec4 step;            // time step, reset, viewport height, simulate
   uvec4 counts;         // strands, triangles, vertices, substeps
-  vec4 lay;             // how flat the fur lies
+  vec4 lay;             // how flat the fur lies, pattern, its size, 1: bare skin has a texture
+  vec4 material;        // metallic, transmission, index of refraction, glow
+  vec4 surface;         // thin film, sky, show the sky, 1: use shadeMaterial()
 } ubo;
 
 const float kBrushComb = 1.0;

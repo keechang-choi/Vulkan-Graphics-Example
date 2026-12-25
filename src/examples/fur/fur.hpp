@@ -3,6 +3,7 @@
 #include "vge_base.hpp"
 #include "vgeu_build.hpp"
 #include "vgeu_gltf.hpp"
+#include "vgeu_ibl.hpp"
 
 // std
 #include <array>
@@ -21,7 +22,8 @@ enum class Step : int {
   kSimulation,    // strands move, and the mouse grooms them
   kHairLight,     // light models for hair, shadows
   kStyle,         // clumps, curls, frizz, antialiasing
-  kCount = kStyle,
+  kMaterial,      // wires, glass, glowing fibers on any model
+  kCount = kMaterial,
 };
 
 // How the fur looks and moves. The defaults are a soft coat.
@@ -42,13 +44,33 @@ struct FurStyle {
   int strandCount = 100000;
 };
 
+// What the strands are made of.
+struct StrandMaterial {
+  bool hair = true;  // the light models for hair instead of the values below
+  float metallic = 0.f;
+  float transmission = 0.f;  // 1: clear like glass
+  float refraction = 1.5f;
+  float glow = 0.f;
+  float thinFilm = 0.f;  // colors of oil on water
+};
+
 struct Options {
   int step = static_cast<int>(Step::kCount);
-  std::string model = "fox";
-  std::string look = "soft";
+  // Empty: from the preset, or the default
+  std::string preset;
+  std::string model;
+  std::string modelFile;  // any glTF file instead of the model
+  std::string look;
+  std::string material;
+  std::string pattern;
   std::string brush = "none";  // moves by itself, for running without a window
   int animation = 1;           // of the fox, -1: none
   FurStyle style;
+  StrandMaterial strandMaterial;
+  float patternSize = 0.3f;
+  float skyIntensity = 1.5f;
+  bool showSky = true;
+  int strandCount = 0;  // 0: from the look
 
   glm::vec3 rootColor{0.20f, 0.10f, 0.05f};
   glm::vec3 tipColor{0.62f, 0.40f, 0.22f};
@@ -96,6 +118,8 @@ struct FurUbo {
   glm::vec4 step{0.f};
   glm::uvec4 counts{0};
   glm::vec4 lay{0.f};
+  glm::vec4 material{0.f};
+  glm::vec4 surface{0.f};
 };
 
 struct RestVertex {
@@ -139,6 +163,11 @@ public:
   Options opts{};
 
 private:
+  void applyLook();
+  void applyMaterial();
+  void applyPreset();
+  bool usesMaterial() const;
+
   void loadModel();
   void growRoots();
   void createBuffers();
@@ -155,6 +184,9 @@ private:
   void recordScene(const vk::raii::CommandBuffer& cmd);
   bool drawsStrands() const { return opts.step >= int(Step::kStrands); }
 
+  // The sky as a light, in the forms that PBR needs
+  std::unique_ptr<vgeu::IBLBaker> sky;
+
   // Model
   std::unique_ptr<vgeu::glTF::Model> model;
   glm::mat4 modelMatrix{1.f};
@@ -162,6 +194,7 @@ private:
   std::vector<uint32_t> indices;
   std::vector<Root> roots;
   float animationTime = 0.f;
+  bool hasTexture = false;
 
   // Buffers
   std::unique_ptr<vgeu::VgeuBuffer> restVertexBuffer;
@@ -198,6 +231,7 @@ private:
     vk::raii::Pipeline simulate = nullptr;
     vk::raii::Pipeline body = nullptr;
     vk::raii::Pipeline ground = nullptr;
+    vk::raii::Pipeline sky = nullptr;
     vk::raii::Pipeline shell = nullptr;
     vk::raii::Pipeline strand = nullptr;
     vk::raii::Pipeline bodyShadow = nullptr;
