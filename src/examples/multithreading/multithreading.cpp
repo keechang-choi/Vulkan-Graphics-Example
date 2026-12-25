@@ -1,7 +1,10 @@
 #include "multithreading.hpp"
 
+#include "vgeu_platform.hpp"
+
 // std
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <limits>
@@ -9,16 +12,36 @@
 namespace vge {
 namespace {
 const char* kStepNames[] = {
-    "1 one thread",
-    "2 secondary buffers",
-    "3 parallel recording",
+    "1 one thread",        "2 secondary buffers", "3 parallel recording",
+    "4 simulation thread", "5 render thread",
 };
 constexpr int kMaxRecordThreads = 16;
+
+Clock::duration toDuration(float seconds) {
+  return std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<float>(seconds));
+}
+// Work, not sleep: it keeps the thread busy like a real calculation.
+void burn(float ms) {
+  if (ms <= 0.f) return;
+  const auto end = Clock::now() + toDuration(ms * 0.001f);
+  while (Clock::now() < end) {
+  }
+}
 }  // namespace
 
 VgeExample::VgeExample() : VgeBase() { title = "Multithreading Example"; }
 
-VgeExample::~VgeExample() {}
+// Joinable threads would end the program, for example after an exception.
+VgeExample::~VgeExample() { stopThreads(); }
+
+UiDrawData::UiDrawData(const ImDrawData& source) : data(source) {
+  for (ImDrawList*& list : data.CmdLists) list = list->CloneOutput();
+}
+
+UiDrawData::~UiDrawData() {
+  for (ImDrawList* list : data.CmdLists) IM_DELETE(list);
+}
 
 void VgeExample::setupCommandLineParser(CLI::App& app) {
   VgeBase::setupCommandLineParser(app);
@@ -32,6 +55,17 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--threads", opts.recordThreads, "Threads that record")
       ->check(CLI::Range(1, kMaxRecordThreads))
       ->capture_default_str();
+  app.add_option("--rate", opts.simulationRate, "Simulation steps per second")
+      ->check(CLI::Range(5, 240))
+      ->capture_default_str();
+  app.add_flag("!--no-interpolation", opts.interpolate,
+               "Show the last simulated state as it is");
+  app.add_flag("--realtime", opts.realtime,
+               "With --headless: measured time instead of a fixed time step");
+  app.add_option("--main-load", opts.mainLoad, "Additional ms per GUI frame");
+  app.add_option("--simulation-load", opts.simulationLoad,
+                 "Additional ms per simulation step");
+  app.add_option("--render-load", opts.renderLoad, "Additional ms per frame");
 }
 
 void VgeExample::setOptions(const std::optional<Options>& options) {
@@ -44,12 +78,11 @@ void VgeExample::initVulkan() {
       glm::radians(55.f),
       static_cast<float>(width) / static_cast<float>(height), 0.1f, 256.f);
   VgeBase::initVulkan();
+  if (opts.realtime) fixedDt.reset();
 }
 
 void VgeExample::prepare() {
   VgeBase::prepare();
-  birds = std::make_shared<const std::vector<Bird>>(
-      Flock::createBirds(opts.birdCount));
 
   descriptors = std::make_unique<vgeu::DescriptorTable>(
       device,
@@ -106,15 +139,65 @@ void VgeExample::createCommandPools() {
 
 // Options may change in the UI at any time, but take effect between frames.
 void VgeExample::applyOptions() {
-  if (static_cast<int>(birds->size()) != opts.birdCount) {
-    birds = std::make_shared<const std::vector<Bird>>(
-        Flock::createBirds(opts.birdCount));
+  if (!started || active.step != opts.step ||
+      active.birdCount != opts.birdCount ||
+      active.recordThreads != opts.recordThreads) {
+    // Nobody else is running after this, so no lock is needed below.
+    stopThreads();
+    if (!flockSnapshot.current ||
+        static_cast<int>(flockSnapshot.current->size()) != opts.birdCount) {
+      flockSnapshot.current = std::make_shared<const std::vector<Bird>>(
+          Flock::createBirds(opts.birdCount));
+    }
+    flockSnapshot.previous = flockSnapshot.current;
+    active = opts;
+    startThreads();
   }
-  step = static_cast<Step>(opts.step);
-  const uint32_t threads =
-      step >= Step::kParallelRecording ? opts.recordThreads : 0;
-  if ((threadPool ? threadPool->size() : 0) != threads)
-    threadPool = threads ? std::make_unique<ThreadPool>(threads) : nullptr;
+  std::lock_guard lock(simulationMutex);
+  simulationPaused = paused;
+  simulationRate = opts.simulationRate;
+  simulationLoad = opts.simulationLoad;
+}
+
+void VgeExample::startThreads() {
+  const Step step = static_cast<Step>(active.step);
+  threadPool = step >= Step::kParallelRecording
+                   ? std::make_unique<ThreadPool>(active.recordThreads)
+                   : nullptr;
+  if (step >= Step::kSimulationThread) {
+    simulationQuit = false;
+    stepsWanted = stepsDone = 0;
+    simulationThread = std::thread([this] { simulationLoop(); });
+  }
+  if (step >= Step::kRenderThread) {
+    renderQuit = renderEnded = false;
+    renderThread = std::thread([this] { renderLoopOnThread(); });
+  }
+  started = true;
+}
+
+void VgeExample::stopThreads() {
+  // The renderer first, it uses the results of the others.
+  if (renderThread.joinable()) {
+    {
+      std::lock_guard lock(renderMutex);
+      renderQuit = true;
+    }
+    renderWake.notify_all();
+    // It may still need a new swapchain to finish its last frame.
+    serveRenderThread([this] { return renderEnded; });
+    renderThread.join();
+    pendingPacket.reset();
+  }
+  if (simulationThread.joinable()) {
+    {
+      std::lock_guard lock(simulationMutex);
+      simulationQuit = true;
+    }
+    simulationWake.notify_all();
+    simulationThread.join();
+  }
+  threadPool.reset();
 }
 
 void VgeExample::viewChanged() {
@@ -123,25 +206,145 @@ void VgeExample::viewChanged() {
 
 void VgeExample::render() {
   if (!prepared) return;
+  timeline.add({Timeline::kMain, Timeline::Work::kGui, guiStart, Clock::now()});
+  if (opts.mainLoad > 0.f || freezeOnce) {
+    Timeline::Scope scope(timeline, Timeline::kMain, Timeline::Work::kGui);
+    burn(freezeOnce ? 500.f : opts.mainLoad);
+    freezeOnce = false;
+  }
   applyOptions();
-  simulateOnThisThread();
-  drawFrame(createPacket());
+
+  const Step step = static_cast<Step>(active.step);
+  if (step < Step::kSimulationThread)
+    simulateOnThisThread();
+  else if (lockstep())
+    waitForSimulation();
+
+  if (step < Step::kRenderThread) {
+    drawFrame(createPacket(), Timeline::kMain);
+    return;
+  }
+
+  FramePacket packet = createPacket();
+  // Not more than one packet ahead: what is drawn would be old.
+  {
+    Timeline::Scope scope(timeline, Timeline::kMain, Timeline::Work::kWait);
+    serveRenderThread(
+        [this] { return !pendingPacket.has_value() || renderEnded; });
+  }
+  {
+    std::lock_guard lock(renderMutex);
+    if (renderError) std::rethrow_exception(renderError);
+    pendingPacket = std::move(packet);
+  }
+  renderWake.notify_all();
 }
+
+// ---------------------------------------------------------------------------
+// Simulation
 
 void VgeExample::simulateOnThisThread() {
   if (paused || frameTimer <= 0.f) return;
   Timeline::Scope scope(timeline, Timeline::kMain, Timeline::Work::kSimulate);
   const auto start = Clock::now();
+  burn(opts.simulationLoad);
   auto next = std::make_shared<std::vector<Bird>>();
-  flock.step(*birds, *next, flockParameters, std::min(frameTimer, 1.f / 30.f));
-  birds = next;
+  flock.step(*flockSnapshot.current, *next, flockParameters,
+             std::min(frameTimer, 1.f / 30.f));
+  flockSnapshot.previous = flockSnapshot.current = next;
   simulationTime.add(milliseconds(Clock::now() - start));
 }
 
+void VgeExample::simulationLoop() {
+  auto nextStep = Clock::now();
+  while (true) {
+    float dt, load;
+    bool pause;
+    Birds current;
+    {
+      std::unique_lock lock(simulationMutex);
+      if (lockstep()) {
+        simulationWake.wait(
+            lock, [this] { return simulationQuit || stepsDone < stepsWanted; });
+      }
+      if (simulationQuit) return;
+      dt = lockstep() ? std::min(*fixedDt, 1.f / 30.f) : 1.f / simulationRate;
+      load = simulationLoad;
+      pause = simulationPaused;
+      current = flockSnapshot.current;
+    }
+
+    // The long part happens without the lock, nobody has to wait for it.
+    auto next = std::make_shared<std::vector<Bird>>();
+    if (pause && !lockstep()) {
+      *next = *current;
+    } else {
+      Timeline::Scope scope(timeline, Timeline::kSimulation,
+                            Timeline::Work::kSimulate);
+      const auto start = Clock::now();
+      burn(load);
+      flock.step(*current, *next, flockParameters, dt);
+      simulationTime.add(milliseconds(Clock::now() - start));
+    }
+
+    // A steady rate: the next step counts from when this one should have been,
+    // not from when it was. If it cannot keep up, it does not try to catch up,
+    // the birds get slower instead.
+    if (!lockstep()) {
+      const auto interval = toDuration(dt);
+      nextStep = std::max(nextStep + interval, Clock::now());
+      vgeu::sleepUntil(nextStep);
+    }
+
+    {
+      std::lock_guard lock(simulationMutex);
+      flockSnapshot = {current, next, nextStep, toDuration(dt)};
+      stepsDone++;
+    }
+    simulationDone.notify_all();
+  }
+}
+
+FlockSnapshot VgeExample::newestFlock() {
+  std::lock_guard lock(simulationMutex);
+  return flockSnapshot;  // copies two pointers, not the birds
+}
+
+// Lockstep: take step n, and let the simulation compute n + 1 while this frame
+// is drawn.
+void VgeExample::waitForSimulation() {
+  {
+    std::unique_lock lock(simulationMutex);
+    simulationDone.wait(lock, [this] { return stepsDone == stepsWanted; });
+    lockstepFlock = flockSnapshot;
+    if (!paused) stepsWanted++;
+  }
+  simulationWake.notify_all();
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+
 FramePacket VgeExample::createPacket() {
   FramePacket packet;
-  packet.step = step;
-  packet.birds = birds;
+  packet.step = static_cast<Step>(active.step);
+  packet.interpolate = opts.interpolate;
+  packet.renderLoad = opts.renderLoad;
+  if (packet.step < Step::kSimulationThread)
+    packet.flock = flockSnapshot;
+  else if (lockstep())
+    packet.flock = lockstepFlock;
+  if (packet.step >= Step::kRenderThread && settings.overlay &&
+      uiOverlay->isVisible()) {
+    // Those that only the pool still knows are not used any more.
+    const auto unused =
+        std::remove_if(uiPool.begin(), uiPool.end(),
+                       [](const auto& ui) { return ui.use_count() == 1; });
+    std::atomic_thread_fence(std::memory_order_acquire);
+    uiPool.erase(unused, uiPool.end());
+    packet.ui = uiPool.emplace_back(
+        std::make_shared<const UiDrawData>(*ImGui::GetDrawData()));
+  }
   packet.ubo.projection = camera.getProjection();
   packet.ubo.view = camera.getView();
   packet.ubo.lightDirection =
@@ -149,8 +352,66 @@ FramePacket VgeExample::createPacket() {
   return packet;
 }
 
-void VgeExample::drawFrame(const FramePacket& packet) {
-  const uint32_t row = Timeline::kMain;
+void VgeExample::renderLoopOnThread() {
+  try {
+    std::optional<FramePacket> packet;
+    while (true) {
+      {
+        std::unique_lock lock(renderMutex);
+        // Without a new packet the last one is drawn again, with newer birds:
+        // the picture goes on moving while the main thread is busy.
+        renderWake.wait(lock, [&] {
+          return renderQuit || pendingPacket || (packet && !lockstep());
+        });
+        if (renderQuit) break;
+        if (pendingPacket) {
+          packet = std::move(pendingPacket);
+          pendingPacket.reset();
+        }
+      }
+      mainWake.notify_all();
+      drawFrame(*packet, Timeline::kRender);
+    }
+  } catch (...) {
+    std::lock_guard lock(renderMutex);
+    renderError = std::current_exception();
+  }
+  {
+    std::lock_guard lock(renderMutex);
+    renderEnded = true;
+  }
+  mainWake.notify_all();
+}
+
+// GLFW can only be asked for the size of the window on the main thread, and
+// everybody has to stop using the old swapchain: the render thread waits here
+// until the main thread has replaced it.
+void VgeExample::swapChainOutdated() {
+  if (std::this_thread::get_id() == mainThread) {
+    windowResize();
+    return;
+  }
+  std::unique_lock lock(renderMutex);
+  resizeNeeded = true;
+  mainWake.notify_all();
+  renderWake.wait(lock, [this] { return !resizeNeeded; });
+}
+
+template <typename Condition>
+void VgeExample::serveRenderThread(const Condition& condition) {
+  std::unique_lock lock(renderMutex);
+  while (true) {
+    mainWake.wait(lock, [&] { return resizeNeeded || condition(); });
+    if (!resizeNeeded) return;
+    lock.unlock();
+    windowResize();
+    lock.lock();
+    resizeNeeded = false;
+    renderWake.notify_all();
+  }
+}
+
+void VgeExample::drawFrame(const FramePacket& packet, uint32_t row) {
   {
     Timeline::Scope scope(timeline, row, Timeline::Work::kWait);
     const vk::Result result =
@@ -165,7 +426,18 @@ void VgeExample::drawFrame(const FramePacket& packet) {
     const auto start = Clock::now();
     std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &packet.ubo,
                 sizeof(FrameUbo));
-    recordCommands(packet);
+    burn(packet.renderLoad);
+    // As late as possible, for the newest state
+    const FlockSnapshot flock = packet.flock ? *packet.flock : newestFlock();
+    float alpha = 1.f;
+    if (!lockstep() && packet.interpolate && flock.interval.count() > 0) {
+      // Between two known states, so the picture is one step behind. The time
+      // since the last step says how far the next one has come.
+      alpha = glm::clamp(std::chrono::duration<float>(start - flock.time) /
+                             std::chrono::duration<float>(flock.interval),
+                         0.f, 1.f);
+    }
+    recordCommands(packet, flock, alpha);
     recordTime.add(milliseconds(Clock::now() - start));
   }
   Timeline::Scope scope(timeline, row, Timeline::Work::kSubmit);
@@ -176,21 +448,31 @@ void VgeExample::drawFrame(const FramePacket& packet) {
                               *renderCompleteSemaphores[currentFrameIndex]),
                *waitFences[currentFrameIndex]);
   submitFrame();
+
+  const auto now = Clock::now();
+  if (++drawnFrames > 30) {  // without the start
+    const float interval = milliseconds(now - lastFrame);
+    frameInterval.add(interval);
+    longestInterval = std::max(longestInterval, interval);
+  }
+  lastFrame = now;
 }
 
 void VgeExample::recordBirds(const vk::raii::CommandBuffer& cmd,
-                             const FramePacket& packet, size_t first,
-                             size_t last) {
+                             const FlockSnapshot& flock, float alpha,
+                             size_t first, size_t last) {
   // A secondary command buffer inherits nothing of this from the primary one.
   vgeu::setFullViewport(cmd, swapChainData->swapChainExtent);
   cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *birdPipeline);
   cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0,
                          (*descriptors)[currentFrameIndex], nullptr);
-  const std::vector<Bird>& flockBirds = *packet.birds;
   for (size_t i = first; i < last; i++) {
-    const Bird& bird = flockBirds[i];
-    const BirdConstants constants{glm::vec4(bird.position, bird.phase),
-                                  glm::vec4(bird.velocity, bird.hue)};
+    const Bird& from = (*flock.previous)[i];
+    const Bird& to = (*flock.current)[i];
+    const BirdConstants constants{
+        glm::vec4(glm::mix(from.position, to.position, alpha),
+                  glm::mix(from.phase, to.phase, alpha)),
+        glm::vec4(glm::mix(from.velocity, to.velocity, alpha), to.hue)};
     cmd.pushConstants<BirdConstants>(
         *pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, constants);
     // NOTE: instancing would draw all of them with one call. Many calls are
@@ -199,9 +481,10 @@ void VgeExample::recordBirds(const vk::raii::CommandBuffer& cmd,
   }
 }
 
-void VgeExample::recordCommands(const FramePacket& packet) {
+void VgeExample::recordCommands(const FramePacket& packet,
+                                const FlockSnapshot& flock, float alpha) {
   const vk::raii::CommandBuffer& cmd = drawCmdBuffers[currentFrameIndex];
-  const size_t birdCount = packet.birds->size();
+  const size_t birdCount = flock.current->size();
 
   std::array<vk::ClearValue, 2> clearValues;
   clearValues[0].color = vk::ClearColorValue(0.f, 0.f, 0.f, 1.f);
@@ -222,7 +505,7 @@ void VgeExample::recordCommands(const FramePacket& packet) {
     cmd.begin({});
     cmd.beginRenderPass(renderPassBeginInfo, vk::SubpassContents::eInline);
     recordSky(cmd);
-    recordBirds(cmd, packet, 0, birdCount);
+    recordBirds(cmd, flock, alpha, 0, birdCount);
     drawUI(cmd);
     cmd.endRenderPass();
     cmd.end();
@@ -246,7 +529,7 @@ void VgeExample::recordCommands(const FramePacket& packet) {
     slot.pool.reset();
     const vk::raii::CommandBuffer& secondary = slot.buffers[0];
     secondary.begin(secondaryBegin);
-    recordBirds(secondary, packet, birdCount * part / parts,
+    recordBirds(secondary, flock, alpha, birdCount * part / parts,
                 birdCount * (part + 1) / parts);
     secondary.end();
   };
@@ -267,7 +550,13 @@ void VgeExample::recordCommands(const FramePacket& packet) {
   recordSky(own.buffers[0]);
   own.buffers[0].end();
   own.buffers[1].begin(secondaryBegin);
-  drawUI(own.buffers[1]);
+  if (packet.ui) {
+    ImGui_ImplVulkan_RenderDrawData(
+        const_cast<ImDrawData*>(&packet.ui->data),
+        static_cast<VkCommandBuffer>(*own.buffers[1]));
+  } else if (packet.step < Step::kRenderThread) {
+    drawUI(own.buffers[1]);
+  }
   own.buffers[1].end();
 
   // The primary buffer decides the order, whichever thread was faster.
@@ -284,14 +573,18 @@ void VgeExample::recordCommands(const FramePacket& packet) {
 }
 
 void VgeExample::renderLoopEnding() {
+  stopThreads();
   if (maxFrames) {
     std::cout << "Recording: " << recordTime.get()
               << " ms, simulation: " << simulationTime.get() << " ms"
               << std::endl;
+    std::cout << "Between frames: " << frameInterval.get()
+              << " ms, longest: " << longestInterval << " ms" << std::endl;
   }
 }
 
 void VgeExample::onUpdateUIOverlay() {
+  guiStart = Clock::now();
   ImGui::SetWindowSize(ImVec2(430.f, 420.f), ImGuiCond_FirstUseEver);
   int stepIndex = opts.step - 1;
   if (ImGui::Combo("step", &stepIndex, kStepNames,
@@ -302,8 +595,21 @@ void VgeExample::onUpdateUIOverlay() {
   if (opts.step >= static_cast<int>(Step::kParallelRecording))
     ImGui::SliderInt("recording threads", &opts.recordThreads, 1,
                      kMaxRecordThreads);
+  if (opts.step >= static_cast<int>(Step::kSimulationThread)) {
+    ImGui::SliderInt("simulation rate (Hz)", &opts.simulationRate, 5, 240);
+    ImGui::Checkbox("interpolate", &opts.interpolate);
+  }
+  ImGui::Text("pictures   %.2f ms apart", frameInterval.get());
   ImGui::Text("recording  %.2f ms", recordTime.get());
   ImGui::Text("simulation %.2f ms", simulationTime.get());
+  if (ImGui::CollapsingHeader("make a thread slow",
+                              ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::SliderFloat("main (GUI) ms", &opts.mainLoad, 0.f, 50.f, "%.0f");
+    ImGui::SliderFloat("simulation ms", &opts.simulationLoad, 0.f, 50.f,
+                       "%.0f");
+    ImGui::SliderFloat("rendering ms", &opts.renderLoad, 0.f, 50.f, "%.0f");
+    if (ImGui::Button("freeze the main thread for 0.5 s")) freezeOnce = true;
+  }
   drawTimeline();
 }
 
@@ -325,8 +631,8 @@ void VgeExample::drawTimeline() {
   const auto now = Clock::now();
   const auto spans = timeline.since(
       now - std::chrono::milliseconds(static_cast<int>(kWindow)));
-  const uint32_t rows =
-      Timeline::kWorkers + (threadPool ? threadPool->size() : 0);
+  const bool workers = opts.step >= static_cast<int>(Step::kParallelRecording);
+  const uint32_t rows = Timeline::kWorkers + (workers ? opts.recordThreads : 0);
   const float rowHeight = ImGui::GetFontSize() + 2.f;
   const float labelWidth = ImGui::GetFontSize() * 5.5f;
   const ImVec2 origin = ImGui::GetCursorScreenPos();

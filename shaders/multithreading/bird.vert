@@ -33,7 +33,7 @@ const int indices[18] = int[](
   0, 2, 1,  6, 3, 7);
 
 void main() {
-  vec3 v = vertices[indices[gl_VertexIndex]] * 0.7;
+  vec3 v = vertices[indices[gl_VertexIndex]] * 0.6;
   // Wing tips move up and down.
   v.y += abs(v.x) * 0.9 * sin(bird.positionPhase.w);
 
