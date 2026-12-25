@@ -3,6 +3,7 @@
 #include "vgeu_utils.hpp"
 
 // std
+#include <array>
 #include <cstring>
 
 namespace vgeu {
@@ -139,12 +140,15 @@ vk::raii::Pipeline createGraphicsPipeline(const vk::raii::Device& device,
   rasterization.cullMode = info.cullMode;
   rasterization.frontFace = info.frontFace;
   rasterization.lineWidth = info.lineWidth;
-  const vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
+  vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
+  multisample.alphaToCoverageEnable = info.alphaToCoverage;
+  multisample.sampleShadingEnable = info.sampleShading;
+  multisample.minSampleShading = 1.f;
   const vk::PipelineDepthStencilStateCreateInfo depthStencil(
       {}, info.depthTest, info.depthWrite, info.depthCompare, false,
       info.stencilTest, info.stencil, info.stencil);
-  const std::vector<vk::PipelineColorBlendAttachmentState> blends(
-      info.colorAttachments, info.blend);
+  std::vector<vk::PipelineColorBlendAttachmentState> blends = info.blends;
+  if (blends.empty()) blends.assign(info.colorAttachments, info.blend);
   const vk::PipelineColorBlendStateCreateInfo colorBlend(
       {}, false, vk::LogicOp::eNoOp, blends);
   std::vector<vk::DynamicState> dynamicStates{vk::DynamicState::eViewport,
@@ -178,6 +182,94 @@ void setFullViewport(const vk::raii::CommandBuffer& cmd, vk::Extent2D extent) {
   cmd.setViewport(0, vk::Viewport(0.f, 0.f, static_cast<float>(extent.width),
                                   static_cast<float>(extent.height), 0.f, 1.f));
   cmd.setScissor(0, vk::Rect2D({0, 0}, extent));
+}
+
+namespace {
+bool isDepth(vk::Format format) {
+  return format == vk::Format::eD32Sfloat || format == vk::Format::eD16Unorm ||
+         format == vk::Format::eD24UnormS8Uint ||
+         format == vk::Format::eD32SfloatS8Uint;
+}
+}  // namespace
+
+std::unique_ptr<VgeuImage> createTarget(const vk::raii::Device& device,
+                                        VmaAllocator allocator,
+                                        vk::Format format, vk::Extent2D extent,
+                                        vk::ImageUsageFlags moreUsage,
+                                        vk::SampleCountFlagBits samples) {
+  const bool depth = isDepth(format);
+  return std::make_unique<VgeuImage>(
+      device, allocator, format, extent, vk::ImageTiling::eOptimal,
+      vk::ImageUsageFlagBits::eSampled | moreUsage |
+          (depth ? vk::ImageUsageFlagBits::eDepthStencilAttachment
+                 : vk::ImageUsageFlagBits::eColorAttachment),
+      vk::ImageLayout::eUndefined, VMA_MEMORY_USAGE_AUTO,
+      VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+      depth ? vk::ImageAspectFlagBits::eDepth : vk::ImageAspectFlagBits::eColor,
+      1, samples);
+}
+
+vk::raii::RenderPass createOffscreenPass(
+    const vk::raii::Device& device, const std::vector<PassAttachment>& colors,
+    const PassAttachment& depth, bool resolve) {
+  const bool hasDepth = depth.format != vk::Format::eUndefined;
+  const auto read = vk::ImageLayout::eShaderReadOnlyOptimal;
+  std::vector<vk::AttachmentDescription> attachments;
+  const auto add = [&](const PassAttachment& a, vk::ImageLayout between) {
+    const bool goesOn = a.load == vk::AttachmentLoadOp::eLoad;
+    attachments.emplace_back(
+        vk::AttachmentDescriptionFlags(), a.format, a.samples, a.load,
+        a.store ? vk::AttachmentStoreOp::eStore
+                : vk::AttachmentStoreOp::eDontCare,
+        vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
+        goesOn ? between : vk::ImageLayout::eUndefined, between);
+    return static_cast<uint32_t>(attachments.size() - 1);
+  };
+  std::vector<vk::AttachmentReference> colorReferences, resolveReferences;
+  const auto drawing = vk::ImageLayout::eColorAttachmentOptimal;
+  for (const PassAttachment& color : colors)
+    colorReferences.emplace_back(add(color, read), drawing);
+  if (resolve) {
+    for (const PassAttachment& color : colors)
+      resolveReferences.emplace_back(
+          add({color.format, vk::AttachmentLoadOp::eDontCare}, read), drawing);
+  }
+  vk::AttachmentReference depthReference;
+  if (hasDepth) {
+    depthReference = vk::AttachmentReference(
+        add(depth, kDepthReadLayout),
+        vk::ImageLayout::eDepthStencilAttachmentOptimal);
+  }
+  const vk::SubpassDescription subpass({}, vk::PipelineBindPoint::eGraphics, {},
+                                       colorReferences, resolveReferences,
+                                       hasDepth ? &depthReference : nullptr);
+  using Stage = vk::PipelineStageFlagBits;
+  using Access = vk::AccessFlagBits;
+  const auto output = Stage::eColorAttachmentOutput |
+                      Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
+  const auto readers = Stage::eFragmentShader | Stage::eComputeShader;
+  const auto writes =
+      Access::eColorAttachmentWrite | Access::eDepthStencilAttachmentWrite;
+  const auto reads =
+      Access::eColorAttachmentRead | Access::eDepthStencilAttachmentRead;
+  const std::array<vk::SubpassDependency, 2> dependencies{
+      vk::SubpassDependency(VK_SUBPASS_EXTERNAL, 0, output | readers,
+                            output | readers, writes | Access::eShaderWrite,
+                            writes | reads | Access::eShaderRead),
+      vk::SubpassDependency(0, VK_SUBPASS_EXTERNAL, output, output | readers,
+                            writes, writes | reads | Access::eShaderRead)};
+  return vk::raii::RenderPass(
+      device, vk::RenderPassCreateInfo({}, attachments, subpass, dependencies));
+}
+
+vk::raii::Framebuffer createFramebuffer(
+    const vk::raii::Device& device, const vk::raii::RenderPass& pass,
+    const std::vector<const VgeuImage*>& images, vk::Extent2D extent) {
+  std::vector<vk::ImageView> views;
+  for (const VgeuImage* image : images) views.push_back(*image->getImageView());
+  return vk::raii::Framebuffer(
+      device, vk::FramebufferCreateInfo({}, *pass, views, extent.width,
+                                        extent.height, 1));
 }
 
 std::unique_ptr<VgeuBuffer> createMappedBuffer(VmaAllocator allocator,

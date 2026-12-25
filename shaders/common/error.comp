@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "tonemap.glsl"
+// Adds up the squares of the differences between two pictures, one sum for each
+// group. The CPU adds the sums: one for all pixels would lose the small ones.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D first;
+layout(set = 0, binding = 1) uniform sampler2D second;
+layout(std430, set = 0, binding = 2) buffer History { uvec2 before[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer Sums { vec2 sums[]; };
+layout(push_constant) uniform Pass { int toneMap; } pass;
+
+shared vec2 squares[64];
+
+vec3 screen(vec4 texel) {
+  return encode(pass.toneMap == 1 ? toneMap(texel.rgb) : texel.rgb);
+}
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = textureSize(first, 0);
+  vec2 square = vec2(0.0);
+  if (all(lessThan(p, size))) {
+    vec3 d = screen(texelFetch(first, p, 0)) - screen(texelFetch(second, p, 0));
+    // A steady error is hard to see. One that comes and goes is flicker.
+    uint i = uint(p.y * size.x + p.x);
+    vec3 old = vec3(unpackHalf2x16(before[i].x), unpackHalf2x16(before[i].y).x);
+    before[i] = uvec2(packHalf2x16(d.xy), packHalf2x16(vec2(d.z, 0.0)));
+    square = vec2(dot(d, d), dot(d - old, d - old));
+  }
+  squares[gl_LocalInvocationIndex] = square;
+  barrier();
+  if (gl_LocalInvocationIndex == 0) {
+    vec2 sum = vec2(0.0);
+    for (int i = 0; i < 64; i++) sum += squares[i];
+    uvec2 group = gl_WorkGroupID.xy;
+    sums[group.y * gl_NumWorkGroups.x + group.x] = sum;
+  }
+}

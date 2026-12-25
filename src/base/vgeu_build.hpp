@@ -78,6 +78,12 @@ struct GraphicsPipelineInfo {
   uint32_t colorAttachments = 1;
   // The same for all attachments
   vk::PipelineColorBlendAttachmentState blend = opaque();
+  // Or one for each, which needs the feature independentBlend
+  std::vector<vk::PipelineColorBlendAttachmentState> blends;
+  // With several samples: alpha decides how many of them are covered.
+  bool alphaToCoverage = false;
+  // Runs the fragment shader for every sample. Needs sampleRateShading.
+  bool sampleShading = false;
 
   static vk::PipelineColorBlendAttachmentState opaque();
   static vk::PipelineColorBlendAttachmentState noColor();
@@ -96,6 +102,37 @@ vk::raii::Pipeline createComputePipeline(const vk::raii::Device& device,
                                          vk::PipelineLayout layout);
 
 void setFullViewport(const vk::raii::CommandBuffer& cmd, vk::Extent2D extent);
+
+// An image to draw into and to read afterwards
+std::unique_ptr<VgeuImage> createTarget(
+    const vk::raii::Device& device, VmaAllocator allocator, vk::Format format,
+    vk::Extent2D extent, vk::ImageUsageFlags moreUsage = {},
+    vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1);
+
+// Layout of the depth between the passes: can be tested and read
+constexpr vk::ImageLayout kDepthReadLayout =
+    vk::ImageLayout::eDepthStencilReadOnlyOptimal;
+
+struct PassAttachment {
+  vk::Format format;
+  vk::AttachmentLoadOp load = vk::AttachmentLoadOp::eClear;
+  vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
+  bool store = true;
+};
+
+// One subpass that draws into offscreen images. Shaders can read them when it
+// ends. A load of eLoad goes on with what an earlier pass has left. The depth
+// has the format eUndefined if there is none, and comes last in a framebuffer.
+// With resolve, a picture with one sample per pixel for every color, they come
+// after the colors.
+vk::raii::RenderPass createOffscreenPass(
+    const vk::raii::Device& device, const std::vector<PassAttachment>& colors,
+    const PassAttachment& depth = {vk::Format::eUndefined},
+    bool resolve = false);
+
+vk::raii::Framebuffer createFramebuffer(
+    const vk::raii::Device& device, const vk::raii::RenderPass& pass,
+    const std::vector<const VgeuImage*>& images, vk::Extent2D extent);
 
 // Written by the CPU, read by the GPU
 std::unique_ptr<VgeuBuffer> createMappedBuffer(VmaAllocator allocator,

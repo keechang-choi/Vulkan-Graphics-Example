@@ -331,9 +331,9 @@ void VgeExample::createDescriptors() {
     descriptors->write(i, 8, uniformBuffers[i]->descriptorInfo());
     if (rayTracing) descriptors->write(i, 9, topLevels[i]->handle());
   }
-  descriptors->writeAll(3, world->vertexBuffer->descriptorInfo());
-  descriptors->writeAll(4, world->indexBuffer->descriptorInfo());
-  descriptors->writeAll(5, world->texture());
+  descriptors->writeAll(3, world->shapes.vertices().descriptorInfo());
+  descriptors->writeAll(4, world->shapes.indices().descriptorInfo());
+  descriptors->writeAll(5, world->shapes.foxTexture());
   compositeDescriptors = std::make_unique<vgeu::DescriptorTable>(
       device,
       std::vector<vgeu::Binding>{
@@ -727,7 +727,7 @@ void VgeExample::recordCommands() {
     vgeu::setFullViewport(cmd, extent);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *sceneLayout, 0,
                            (*descriptors)[currentFrameIndex], nullptr);
-    cmd.bindIndexBuffer(world->indexBuffer->getBuffer(), 0,
+    cmd.bindIndexBuffer(world->shapes.indices().getBuffer(), 0,
                         vk::IndexType::eUint32);
     recordNode(cmd, 0);
     cmd.endRenderPass();
@@ -784,8 +784,9 @@ void VgeExample::recordObjects(const vk::raii::CommandBuffer& cmd, int index,
   for (uint32_t i = 0; i < world->objects.size(); i++) {
     const WorldObject& object = world->objects[i];
     // The number of the instance tells the shader which object it is.
-    cmd.drawIndexed(world->indexCounts[i], 1, object.firstIndex,
-                    static_cast<int32_t>(object.firstVertex), i);
+    cmd.drawIndexed(world->shapes[world->objectMeshes[i]].indexCount, 1,
+                    object.firstIndex, static_cast<int32_t>(object.firstVertex),
+                    i);
     drawCalls++;
   }
 }

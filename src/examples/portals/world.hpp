@@ -1,22 +1,14 @@
 #pragma once
 
-#include "vge_acceleration_structure.hpp"
-#include "vgeu_gltf.hpp"
+#include "vge_shapes.hpp"
 
 // std
-#include <functional>
-#include <memory>
 #include <string>
 #include <vector>
 
 namespace vge {
 
 // These structures match shaders/portals/world.glsl.
-struct WorldVertex {
-  glm::vec4 positionU;
-  glm::vec4 normalV;
-};
-
 struct WorldObject {
   glm::mat4 model{1.f};
   glm::vec4 color{1.f, 1.f, 1.f, 0.f};  // w: how much it glows
@@ -71,28 +63,14 @@ public:
 
   std::vector<Surface> surfaces;
   std::vector<WorldObject> objects;
-  // Number of indices of each object
-  std::vector<uint32_t> indexCounts;
+  std::vector<uint32_t> objectMeshes;  // in shapes
   std::vector<AccelerationStructure::Instance> instances;
 
-  std::unique_ptr<vgeu::VgeuBuffer> vertexBuffer;
-  std::unique_ptr<vgeu::VgeuBuffer> indexBuffer;
-  const vk::DescriptorImageInfo& texture() const { return foxTexture; }
+  ShapeSet shapes;
   // Index of the first portal in surfaces, or -1
   int firstPortal = -1;
 
 private:
-  struct Mesh {
-    uint32_t firstVertex, vertexCount;
-    uint32_t firstIndex, indexCount;
-  };
-
-  uint32_t addMesh(const std::vector<WorldVertex>& meshVertices,
-                   std::vector<uint32_t> meshIndices);
-  uint32_t addGrid(uint32_t columns, uint32_t rows,
-                   const std::function<glm::vec3(float, float)>& position);
-  uint32_t addBox();  // from -1 to 1
-  void addFox(const std::string& path);
   void addObject(uint32_t mesh, const glm::mat4& model, glm::vec3 color,
                  uint32_t pattern = 0, float glow = 0.f,
                  glm::vec4 clip = {0.f, 0.f, 0.f, 1.f});
@@ -105,18 +83,6 @@ private:
   void addSurfaces(const WorldSettings& settings);
   void addPlaces();
 
-  const vk::raii::Device& device;
-  VmaAllocator allocator;
-  const vk::raii::Queue& queue;
-  const vk::raii::CommandPool& commandPool;
-
-  std::vector<WorldVertex> vertices;
-  std::vector<uint32_t> indices;
-  std::vector<Mesh> meshes;
-  std::vector<std::unique_ptr<AccelerationStructure>> bottomLevels;
-  std::unique_ptr<vgeu::glTF::Model> foxModel;  // owns the texture
-  vk::DescriptorImageInfo foxTexture;
-  uint32_t box = 0, sphere = 0, torus = 0, knot = 0, column = 0, fox = 0;
   size_t fixedObjects = 0;
 };
 

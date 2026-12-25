@@ -1,0 +1,99 @@
+#pragma once
+
+// For examples that do the same thing in several ways: how long does each one
+// take, and how far is its picture from the right one?
+
+#include "vgeu_build.hpp"
+
+// std
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vgeu {
+
+// Times on the GPU between marks in a command buffer, smoothed over frames.
+class GpuTimer {
+public:
+  GpuTimer(const vk::raii::PhysicalDevice& physicalDevice,
+           const vk::raii::Device& device, uint32_t framesInFlight,
+           uint32_t sections);
+
+  // Reads the times of the last use of this frame, whose fence has signaled.
+  void read(uint32_t frame);
+  // The first command of the frame
+  void begin(const vk::raii::CommandBuffer& cmd, uint32_t frame);
+  // The next section ends here. Every frame needs all of them.
+  void mark(const vk::raii::CommandBuffer& cmd);
+  // Forgets the average, for example after a change of the method.
+  void reset() { used = 0; }
+
+  float milliseconds(uint32_t section) const { return times[section]; }
+
+private:
+  vk::raii::QueryPool pool = nullptr;
+  float period;
+  uint32_t queries;
+  uint32_t current = 0, next = 0;
+  uint32_t used = 0;
+  std::vector<bool> written;  // by frame
+  std::vector<float> times;
+};
+
+// Shows two pictures next to each other, with a magnifying glass, and measures
+// the difference between them.
+class PictureCompare {
+public:
+  enum Show : int { kFirst, kSecond, kSplit, kDifference };
+  struct Settings {
+    int show = kFirst;
+    float split = 0.5f;
+    bool lens = false;
+    std::array<float, 2> lensAt{0.5f, 0.5f};  // 0 to 1 over the window
+    int zoom = 8;
+  };
+  // Both over all pixels and colors as they are on the screen, 0 to 255
+  struct Error {
+    float mean = 0.f;     // root mean square
+    float flicker = 0.f;  // the same of how the difference changes with time
+  };
+
+  // toneMap: the pictures have the brightness of the scene, not of the screen.
+  PictureCompare(const vk::raii::Device& device, VmaAllocator allocator,
+                 const vk::raii::PipelineCache& cache,
+                 const std::string& shaders, const vk::raii::RenderPass& pass,
+                 uint32_t framesInFlight, bool toneMap);
+
+  // Also when their size changes
+  void setPictures(const VgeuImage& first, const VgeuImage& second,
+                   vk::Extent2D extent);
+
+  // Not in the web version, which does not read back from the GPU.
+  void measure(const vk::raii::CommandBuffer& cmd, uint32_t frame);
+  // Of the last use of this frame, whose fence has signaled
+  void read(uint32_t frame);
+  const Error& error() const { return lastError; }
+
+  // Fills the window, in a pass that is already running
+  void draw(const vk::raii::CommandBuffer& cmd, const Settings& settings) const;
+  // second: name of the other picture. True if something has changed.
+  static bool drawUI(Settings& settings, const char* second);
+
+private:
+  const vk::raii::Device& device;
+  VmaAllocator allocator;
+  bool toneMap;
+  vk::Extent2D extent;
+  uint32_t groups = 0;
+  vk::raii::Sampler sampler = nullptr;
+  std::unique_ptr<VgeuBuffer> historyBuffer;
+  std::vector<std::unique_ptr<VgeuBuffer>> sumBuffers;
+  std::vector<bool> written;
+  std::unique_ptr<DescriptorTable> pictures, errors;
+  vk::raii::PipelineLayout drawLayout = nullptr, errorLayout = nullptr;
+  vk::raii::Pipeline drawPipeline = nullptr, errorPipeline = nullptr;
+  Error lastError;
+};
+
+}  // namespace vgeu
