@@ -188,6 +188,7 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 
 ### [path tracer](src/examples/path_tracer)
 - from one ray per pixel to an offline renderer: shadow rays, mirrors and glass, path tracing, importance sampling, HDR sky, depth of field
+- the same in real time: one path per pixel, averaged over frames and neighbors (SVGF, TAA)
 - click a pixel to see the paths of its rays
 - needs a GPU with `VK_KHR_ray_tracing_pipeline`
 - docs: [13_path_tracer.md](docs/13_path_tracer.md)

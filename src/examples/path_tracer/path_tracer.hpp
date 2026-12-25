@@ -1,6 +1,7 @@
 #pragma once
 
 #include "environment.hpp"
+#include "realtime.hpp"
 #include "scene.hpp"
 #include "vge_base.hpp"
 #include "vgeu_build.hpp"
@@ -23,7 +24,8 @@ enum class Step : int {
   kLessNoise,     // choose directions and lights well
   kMaterials,     // rough metal, textures, light from the sky
   kOffline,       // lens, many samples, files
-  kCount = kOffline,
+  kRealtime,      // one path per pixel and frame, and its noise removed
+  kCount = kRealtime,
 };
 
 // What each step sets. The user interface can change all of it.
@@ -36,7 +38,14 @@ struct StepSettings {
   bool antialiasing = false;
   float aperture = 0.f;
   int bounces = 8;
-  int targetSamples = 0;  // 0: never stops
+  int targetSamples = 0;      // 0: never stops
+  bool energy = false;        // of rough metal, see bsdf.glsl
+  bool clearShadows = false;  // glass has no shadow, and no bright patterns
+  int maxBrightness = 0;      // of a sample, 0: no limit
+  bool realtime = false;
+  int history = 32;         // frames in the average over time, 0: off
+  int iterations = 5;       // of the filter over neighbors
+  bool smoothEdges = true;  // temporal antialiasing
 };
 StepSettings settingsOf(Step step);
 
@@ -50,14 +59,18 @@ struct Options {
   float skyRotation = 0.35f;
   float exposure = 1.f;
   bool tonemap = true;
-  int maxBrightness = 0;  // of a sample, 0: no limit
+  int show = 0;        // of real time: a picture from the middle of the way
+  float split = 0.5f;  // left: real time, right: average of all samples
+  float orbit = 0.f;   // degrees per second around the target
+  float orbitFrom = 0.f;
   float focusDistance = 0.f;
   std::string output;  // written at the end, without the extension
 
   // Only from the command line
   std::string scene;
-  std::optional<int> strategy, bounces, targetSamples;
-  std::optional<bool> importance, roulette;
+  std::optional<int> strategy, bounces, targetSamples, maxBrightness, history,
+      iterations;
+  std::optional<bool> importance, roulette, energy, clearShadows, smoothEdges;
   std::optional<float> aperture;
   std::vector<int> showPaths;  // pixel
   std::vector<float> moveCamera;
@@ -74,6 +87,11 @@ struct FrameUbo {
   glm::uvec4 mode{0};
   glm::uvec4 flags{0};
   glm::uvec4 environmentSize{1};
+  glm::uvec4 repair{0};
+  glm::mat4 previousViewProjection{1.f};
+  glm::vec4 previousCamera{0.f};
+  glm::vec4 jitter{0.f};
+  glm::uvec4 realtime{0};
 };
 
 struct RayConstants {
@@ -86,6 +104,7 @@ struct DisplayConstants {
   float exposure;
   uint32_t tonemap;
   float dim;
+  float split;
 };
 
 class VgeExample : public VgeBase {
@@ -113,7 +132,11 @@ private:
   void createShaderBindingTable();
   void createDisplayPipelines();
 
+  void createEnergyTable();
+
   void updateMouse();
+  void moveCamera();
+  void readTimes();
   void updateUniforms();
   void recordCommands();
   void tracePathsOfPixel();
@@ -121,6 +144,8 @@ private:
 
   std::unique_ptr<Scene> scene;
   std::unique_ptr<Environment> environment;
+  std::unique_ptr<Realtime> realtime;
+  std::unique_ptr<vgeu::VgeuBuffer> energyTable;
 
   // Sum of all samples of each pixel, w: their number
   std::unique_ptr<vgeu::VgeuImage> accumulated;
@@ -160,6 +185,16 @@ private:
   uint32_t samples = 0;           // in the picture
   uint32_t samplesThisFrame = 0;  // 0: the picture is finished
   float renderSeconds = 0.f;
+  float orbitAngle = 0.f;
+  uint32_t frameNumber = 0;
+  bool hasHistory = false;
+  glm::mat4 previousViewProjection{1.f};
+  glm::vec4 previousCamera{0.f};
+  // Milliseconds: rays, average over time, over neighbors, smooth edges
+  static constexpr uint32_t kTimestamps = 5;
+  vk::raii::QueryPool queryPool = nullptr;
+  std::array<float, kTimestamps - 1> gpuTimes{};
+  uint32_t drawnFrames = 0;
   std::string message;
 };
 

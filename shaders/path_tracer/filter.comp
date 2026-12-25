@@ -1,0 +1,76 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "scene.glsl"
+#include "realtime.glsl"
+
+// Step 2 of 3: average over neighbors that lie on the same surface. Runs a few
+// times, and each time the 5x5 samples are twice as far apart. Five passes
+// with 25 samples reach as far as one pass with 125x125 (a-trous wavelets,
+// Dammertz 2010; steered by the variance: SVGF, Schied 2017).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Pass { uint iteration; } pass;
+
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec4 load(ivec2 p) {
+  return (pass.iteration & 1) == 0 ? imageLoad(workA, p) : imageLoad(workB, p);
+}
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = imageSize(noisyLight);
+  if (any(greaterThanEqual(pixel, size))) return;
+  Guide here = unpackGuide(imageLoad(guide, pixel));
+  vec4 middle = load(pixel);
+  vec4 result = middle;
+
+  if (here.object > 0) {
+    // The variance is noisy too.
+    float variance = 0.0, weights = 0.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        float w = (2.0 - abs(float(x))) * (2.0 - abs(float(y)));
+        variance += w * load(clamp(pixel + ivec2(x, y), ivec2(0), size - 1)).w;
+        weights += w;
+      }
+    }
+    float tolerance = 3.0 * sqrt(variance / weights) + 1e-4;
+    // How fast the distance changes from pixel to pixel on this surface
+    vec2 slope = vec2(1e9);
+    for (int side = -1; side <= 1; side += 2) {
+      Guide gx = unpackGuide(imageLoad(guide, clamp(pixel + ivec2(side, 0), ivec2(0), size - 1)));
+      Guide gy = unpackGuide(imageLoad(guide, clamp(pixel + ivec2(0, side), ivec2(0), size - 1)));
+      slope = min(slope, abs(vec2(gx.distance, gy.distance) - here.distance));
+    }
+
+    const float kernel[3] = float[](0.375, 0.25, 0.0625);
+    float brightness = luminance(middle.rgb);
+    int stride = 1 << pass.iteration;
+    float sum = kernel[0] * kernel[0];
+    result = middle * vec4(vec3(sum), sum * sum);
+    for (int y = -2; y <= 2; y++) {
+      for (int x = -2; x <= 2; x++) {
+        ivec2 offset = ivec2(x, y) * stride;
+        ivec2 q = pixel + offset;
+        if ((x == 0 && y == 0) || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size)))
+          continue;
+        Guide there = unpackGuide(imageLoad(guide, q));
+        if (there.object != here.object) continue;
+        vec4 value = load(q);
+        float w = kernel[abs(x)] * kernel[abs(y)];
+        w *= pow(max(dot(here.normal, there.normal), 0.0), 64.0);
+        w *= exp(-abs(there.distance - here.distance) /
+                 (dot(slope, abs(vec2(offset))) * 2.0 + 0.002 * here.distance));
+        w *= exp(-abs(luminance(value.rgb) - brightness) / tolerance);
+        w *= exp(-dot(vec2(offset), vec2(offset)) / (2.0 * here.blur * here.blur));
+        result += value * vec4(vec3(w), w * w);
+        sum += w;
+      }
+    }
+    result /= vec4(vec3(sum), sum * sum);
+  }
+  if ((pass.iteration & 1) == 0) imageStore(workB, pixel, result);
+  else imageStore(workA, pixel, result);
+  // Where little is known, the next frame goes on with something that is a bit
+  // smooth already. Always doing so would blur shadows more with every frame.
+  if (pass.iteration == 0 && imageLoad(moments, pixel).z < 8.0) imageStore(history, pixel, result);
+}

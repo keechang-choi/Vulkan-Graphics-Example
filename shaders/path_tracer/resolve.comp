@@ -1,0 +1,85 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "scene.glsl"
+#include "realtime.glsl"
+
+// Step 3 of 3: put light and surface together again, and smooth edges. Every
+// frame looks at another place inside of the pixels (jitter), and the average
+// over frames is as good as many samples per pixel (temporal antialiasing).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Pass { uint iterations; uint antialiasing; } pass;
+
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+vec3 light(ivec2 p) {
+  return (pass.iterations & 1) == 0 ? imageLoad(workA, p).rgb : imageLoad(workB, p).rgb;
+}
+vec3 picture(ivec2 p) {
+  return imageLoad(directLightImage, p).rgb + imageLoad(surfaceColor, p).rgb * light(p);
+}
+// Very bright pixels would win every average.
+vec3 compress(vec3 c) { return c / (1.0 + luminance(c)); }
+vec3 expand(vec3 c) { return c / max(1.0 - luminance(c), 1e-3); }
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = imageSize(shown);
+  if (any(greaterThanEqual(pixel, size))) return;
+  vec3 color = compress(picture(pixel));
+
+  if (pass.antialiasing == 1 && frame.realtime.w == 1) {
+    // Colors around here, and the nearest thing: edges belong to it.
+    vec3 sum = vec3(0.0), squares = vec3(0.0);
+    ivec2 nearest = pixel;
+    float distance = 1e9;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+        vec3 c = compress(picture(q));
+        sum += c;
+        squares += c * c;
+        float d = uintBitsToFloat(imageLoad(guide, q).y);
+        if (d < distance) { distance = d; nearest = q; }
+      }
+    }
+    vec3 mean = sum / 9.0;
+    vec3 deviation = sqrt(max(squares / 9.0 - mean * mean, 0.0));
+
+    float expected;
+    vec2 at = findBefore(nearest, size, distance, expected) + vec2(pixel - nearest);
+    if (all(greaterThan(at, vec2(-0.5))) && all(lessThan(at, vec2(size) - 0.5))) {
+      ivec2 corner = ivec2(floor(at));
+      vec2 f = at - vec2(corner);
+      vec3 before = vec3(0.0);
+      for (int i = 0; i < 4; i++) {
+        ivec2 offset = ivec2(i & 1, i >> 1);
+        vec2 w = mix(1.0 - f, f, vec2(offset));
+        before += w.x * w.y *
+                  imageLoad(smoothPictureBefore, clamp(corner + offset, ivec2(0), size - 1)).rgb;
+      }
+      // Something that is not around here now is a ghost of the past.
+      before = clamp(before, mean - 1.25 * deviation, mean + 1.25 * deviation);
+      color = mix(before, color, 0.1);
+    }
+  }
+  imageStore(smoothPicture, pixel, vec4(color, 1.0));
+  color = expand(color);
+
+  Guide g = unpackGuide(imageLoad(guide, pixel));
+  switch (frame.realtime.z) {
+    case 1:  // what the rays have found in this frame
+      color = imageLoad(directLightImage, pixel).rgb +
+              imageLoad(surfaceColor, pixel).rgb * imageLoad(noisyLight, pixel).rgb;
+      break;
+    case 4: {  // frames in the average: red few, green many
+      float n = imageLoad(moments, pixel).z / float(max(frame.repair.z, 1));
+      color = g.object == 0 ? vec3(0.0) : mix(vec3(0.6, 0.02, 0.0), vec3(0.02, 0.4, 0.05), n);
+      break;
+    }
+    case 5: color = vec3(sqrt(imageLoad(history, pixel).w)); break;
+    case 6: color = g.object == 0 ? vec3(0.0) : g.normal * vec3(0.5, -0.5, -0.5) + 0.5; break;
+    case 7: color = imageLoad(surfaceColor, pixel).rgb; break;
+    case 8: color = light(pixel); break;
+  }
+  imageStore(shown, pixel, vec4(color, 1.0));
+}

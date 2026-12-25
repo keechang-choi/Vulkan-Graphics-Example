@@ -30,9 +30,9 @@ void toDistribution(float* sums, uint32_t count) {
 Environment::Environment(const vk::raii::Device& device, VmaAllocator allocator,
                          const vk::raii::Queue& queue,
                          const vk::raii::CommandPool& commandPool,
-                         const std::string& path) {
+                         const std::string& path, float constant) {
   int width = 1, height = 1, channels = 0;
-  std::vector<float> pixels(4, 0.f);
+  std::vector<float> pixels(4, constant);
   if (!path.empty()) {
     float* loaded = stbi_loadf(path.c_str(), &width, &height, &channels, 4);
     if (!loaded) throw std::runtime_error("failed to load " + path);

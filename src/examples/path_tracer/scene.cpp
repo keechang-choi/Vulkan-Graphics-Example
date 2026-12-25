@@ -30,8 +30,10 @@ SceneMaterial plastic(glm::vec3 color, float roughness) {
   return material;
 }
 
-SceneMaterial glass(float refraction, glm::vec3 color = glm::vec3{1.f}) {
+SceneMaterial glass(float refraction, float roughness = 0.f,
+                    glm::vec3 color = glm::vec3{1.f}) {
   SceneMaterial material;
+  material.roughness = roughness;
   material.baseColor = glm::vec4(color, 1.f);
   material.emission.w = refraction;
   return material;
@@ -49,7 +51,7 @@ const glm::vec3 kGold{1.f, 0.77f, 0.34f};
 
 const std::vector<std::string>& Scene::names() {
   static const std::vector<std::string> names{"cornell", "spheres", "models",
-                                              "lights"};
+                                              "lights",  "glass",   "furnace"};
   return names;
 }
 
@@ -70,6 +72,10 @@ Scene::Scene(const vk::raii::PhysicalDevice& physicalDevice,
     createModels();
   else if (name == "lights")
     createLightTest();
+  else if (name == "glass")
+    createGlass();
+  else if (name == "furnace")
+    createFurnace();
   else
     createCornellBox();
   upload();
@@ -140,6 +146,44 @@ void Scene::createModels() {
   const uint32_t sphere = addSphere();
   addObject(sphere, metal(kGold, 0.15f), place({1.75f, 0.5f, 0.6f}, 0.5f));
   addObject(sphere, glass(1.5f), place({-0.65f, 0.3f, -1.1f}, 0.3f));
+}
+
+// Glass from smooth to rough, in a room with one lamp
+void Scene::createGlass() {
+  camera = {{0.f, 1.7f, -6.f}, {0.f, 0.75f, 0.f}, 30.f, 6.f};
+  addObject(addQuad({-6.f, 0.f, -7.f}, {0.f, 0.f, 9.f}, {12.f, 0.f, 0.f}),
+            plastic({0.6f, 0.58f, 0.55f}, 0.5f));
+  addObject(addQuad({-6.f, 0.f, 2.f}, {0.f, 5.f, 0.f}, {12.f, 0.f, 0.f}),
+            matte({0.35f, 0.45f, 0.55f}));
+  const uint32_t box = addBox();
+  const uint32_t sphere = addSphere();
+  for (int i = 0; i < 9; i++) {
+    glm::mat4 bar = place({(i - 4) * 0.62f, 0.75f, 1.2f}, 1.f);
+    addObject(box,
+              matte(i % 2 ? glm::vec3{0.8f, 0.25f, 0.1f}
+                          : glm::vec3{0.1f, 0.3f, 0.6f}),
+              glm::scale(bar, glm::vec3{0.12f, 0.75f, 0.05f}));
+  }
+  for (int i = 0; i < 5; i++) {
+    addObject(sphere, glass(1.5f, 0.15f * i),
+              place({(i - 2) * 1.05f, 0.47f, -0.3f}, 0.47f));
+  }
+  addLight({-1.2f, 4.2f, -2.5f}, {2.4f, 0.f, 0.f}, {0.f, 0.f, 1.6f},
+           glm::vec3{9.f, 8.2f, 7.f});
+}
+
+// White things in white light from everywhere have to disappear. What can be
+// seen is a mistake of the material model.
+void Scene::createFurnace() {
+  camera = {{0.f, 0.5f, -8.f}, {0.f, 0.5f, 0.f}, 32.f, 8.f};
+  hasSky = whiteSky = true;
+  const uint32_t sphere = addSphere();
+  for (int i = 0; i < 7; i++) {
+    const float x = (i - 3) * 1.0f, roughness = i / 6.f;
+    addObject(sphere, metal(glm::vec3{1.f}, roughness),
+              place({x, 1.05f, 0.f}, 0.43f));
+    addObject(sphere, glass(1.5f, roughness), place({x, -0.05f, 0.f}, 0.43f));
+  }
 }
 
 // After Veach 1997: small and large lights, smooth and rough plates. Neither
@@ -253,6 +297,8 @@ void Scene::addObject(uint32_t mesh, const SceneMaterial& material,
   instance.transform = transform;
   instance.index = static_cast<uint32_t>(objects.size());
   instance.oneSided = oneSided;
+  // Shadow rays can leave glass out.
+  instance.mask = material.baseColor.w > 0.5f ? 0x02 : 0x01;
   instances.push_back(instance);
   instanceMeshes.push_back(mesh);
   objects.push_back({meshes[mesh].firstIndex, meshes[mesh].firstVertex,

@@ -32,7 +32,7 @@ vk::AccelerationStructureInstanceKHR toRecord(
   vk::AccelerationStructureInstanceKHR record;
   record.transform = transform;
   record.instanceCustomIndex = instance.index;
-  record.mask = 0xff;
+  record.mask = instance.mask;
   record.flags = static_cast<VkGeometryInstanceFlagsKHR>(flags);
   record.accelerationStructureReference = instance.mesh->address();
   return record;

@@ -61,6 +61,7 @@ public:
 
   SceneCamera camera{};
   bool hasSky = false;
+  bool whiteSky = false;  // the same light from everywhere, to test materials
 
   std::vector<SceneLight> lights;
   std::vector<vk::DescriptorImageInfo> textures;
@@ -82,6 +83,8 @@ private:
   void createSpheres();
   void createModels();
   void createLightTest();
+  void createGlass();
+  void createFurnace();
 
   uint32_t addMesh(const std::vector<SceneVertex>& meshVertices,
                    const std::vector<uint32_t>& meshIndices);

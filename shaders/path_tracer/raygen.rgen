@@ -6,6 +6,7 @@
 #include "random.glsl"
 #include "bsdf.glsl"
 #include "lights.glsl"
+#include "realtime.glsl"
 
 // Runs once per pixel and frame, and decides which rays to send. The four
 // integrators below answer the same question, each better than the one before:
@@ -57,7 +58,9 @@ bool isVisible(vec3 origin, vec3 direction, float distance) {
   // Any hit is enough, and nobody wants to know more about it.
   traceRayEXT(scene,
               gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-              0xff, 0, 1, 1, origin, 0.0, direction, distance, 1);
+              // Real shadows of glass are full of bright patterns that are hard
+              // to find. Clear shadows leave the glass out.
+              frame.repair.y == 1 ? 0x01 : 0xff, 0, 1, 1, origin, 0.0, direction, distance, 1);
   return visible;
 }
 
@@ -229,7 +232,38 @@ vec3 bounceColor(int depth) {
   return colors[min(depth, 4)];
 }
 
+// For real time: the first surface on the path that is not perfectly smooth.
+// Its color and lamps that are seen directly have no noise, so they are kept
+// apart from the light.
+struct FirstSurface {
+  vec3 direct;
+  vec3 color;
+  Guide guide;
+};
+FirstSurface first;
+bool looking = false;  // for the first surface
+uint through = 0;      // kThroughGlass or 0
+// A smooth surface reflects and lets light through. Real time follows both.
+vec3 otherOrigin, otherDirection, otherWeight;
+
+// Part of the light from everywhere that is reflected (fit by Karis 2014)
+vec3 averageReflection(vec3 f0, float roughness, float cosV) {
+  vec4 r = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+  float a = min(r.x * r.x, exp2(-9.28 * cosV)) * r.x + r.y;
+  vec2 ab = vec2(-1.04, 1.04) * a + r.zw;
+  return f0 * ab.x + ab.y;
+}
+
+void foundSurface(vec3 color, vec3 normal, float distance, uint object, float blur) {
+  first.color = max(color, vec3(0.01));
+  first.guide = Guide(normal, distance, object > 0 ? object | through : 0, blur);
+  looking = false;
+}
+
 vec3 tracePath(vec3 origin, vec3 direction) {
+  float traveled = 0.0;
+  bool split = false;    // both ways of a smooth surface were taken already
+  bool counted = false;  // sampleLights() did not care about glass after this
   vec3 light = vec3(0.0);
   vec3 throughput = vec3(1.0);  // part of the light that gets back to the camera
   float bsdfPdf = 0.0;          // of the last direction
@@ -249,10 +283,16 @@ vec3 tracePath(vec3 origin, vec3 direction) {
                      ? 0.0
                      : powerHeuristic(bsdfPdf, environmentPdf(direction));
       }
+      if (counted && chosen && frame.repair.y == 1) weight = 0.0;
       if (weight > 0.0) light += throughput * background(direction) * weight;
+      if (looking) {
+        first.direct = light;
+        foundSurface(vec3(1.0), -direction, kFar, 0, 1.0);
+      }
       break;
     }
     showLine(origin, h.position, bounceColor(depth));
+    traveled += h.t;
 
     // The path ran into something that shines. sampleLights() at the last
     // surface may have counted this light already.
@@ -262,15 +302,48 @@ vec3 tracePath(vec3 origin, vec3 direction) {
                    ? 0.0
                    : powerHeuristic(bsdfPdf, lightPdf(h.light, origin, h.position, direction));
     }
+    if (h.light >= 0 && counted && chosen && frame.repair.y == 1) weight = 0.0;
     light += throughput * h.emission * weight;
+    if (looking) {
+      first.direct = light;
+      if (h.light >= 0) foundSurface(vec3(1.0), h.normal, traveled, h.object + 1, 1.0);
+    }
     if (h.light >= 0 || depth >= int(frame.mode.w)) break;
 
     // Glass: reflect or refract, chosen at random as often as light does it
     if (h.refraction > 0.0) {
       float eta = h.frontFace ? 1.0 / h.refraction : h.refraction;
+      if (h.roughness >= 0.03) {
+        vec3 normal = dot(h.normal, direction) < -1e-3 ? h.normal : h.geometricNormal;
+        mat3 toWorld = frameAround(normal);
+        vec3 V = -direction * toWorld;
+        if (looking)
+          foundSurface(throughput * h.baseColor, normal, traveled, h.object + 1,
+                       2.0 + 40.0 * h.roughness);
+        float weight;
+        vec3 L = scatterRoughGlass(V, h.roughness * h.roughness, eta, random2(), random(), weight);
+        if (weight <= 0.0) break;
+        throughput *= weight * (L.z < 0.0 ? h.baseColor : vec3(1.0));
+        direction = toWorld * L;
+        origin = leaveSurface(h.position, dot(direction, h.geometricNormal) > 0.0
+                                              ? h.geometricNormal : -h.geometricNormal);
+        // Nobody else looks for lights in these directions.
+        chosen = true;
+        continue;
+      }
       float cosT;
       float reflected = fresnelGlass(max(-dot(h.normal, direction), 0.0), eta, cosT);
-      if (random() < reflected) {
+      bool reflects = random() < reflected;
+      if (looking && !split && reflected < 1.0) {
+        otherOrigin = leaveSurface(h.position, h.geometricNormal);
+        otherDirection = reflect(direction, h.normal);
+        otherWeight = throughput * reflected;
+        throughput *= 1.0 - reflected;
+        reflects = false;
+        split = true;
+      }
+      if (looking) through = kThroughGlass;
+      if (reflects) {
         direction = reflect(direction, h.normal);
         origin = leaveSurface(h.position, h.geometricNormal);
       } else {
@@ -289,15 +362,35 @@ vec3 tracePath(vec3 origin, vec3 direction) {
     V.z = max(V.z, 1e-3);
     Surface surface = createSurface(h.baseColor, h.metallic, h.roughness, V.z);
 
-    if (surface.mirror && random() < surface.specularChance) {
+    bool both = false;
+    if (looking) {
+      if (surface.mirror && surface.specularChance < 1.0 && !split) {
+        both = split = true;
+        otherOrigin = leaveSurface(h.position, h.geometricNormal);
+        otherDirection = reflect(direction, normal);
+        otherWeight = throughput * fresnelSchlick(surface.f0, V.z);
+      }
+      if (both || !surface.mirror) {
+        vec3 reflection = both ? vec3(0.0) : averageReflection(surface.f0, h.roughness, V.z);
+        float share = luminance(reflection) / max(luminance(reflection + surface.diffuse), 1e-4);
+        // Reflections in smooth surfaces must not be blurred much.
+        float sharp = 1.5 + 60.0 * h.roughness * h.roughness;
+        foundSurface(throughput * (surface.diffuse + reflection), normal, traveled, h.object + 1,
+                     mix(64.0, sharp, smoothstep(0.1, 0.6, share)));
+      }
+    }
+
+    if (surface.mirror && !both && random() < surface.specularChance) {
       direction = reflect(direction, normal);
       throughput *= fresnelSchlick(surface.f0, V.z) / surface.specularChance;
       origin = leaveSurface(h.position, h.geometricNormal);
       chosen = true;
+      counted = false;
     } else {
       // This branch runs less often than once per path, so it counts more.
-      if (surface.mirror) throughput /= 1.0 - surface.specularChance;
+      if (surface.mirror && !both) throughput /= 1.0 - surface.specularChance;
       if (!onlyBsdf) light += throughput * sampleLights(h, surface, toWorld, V);
+      counted = !onlyBsdf;
 
       vec3 L;
       if (frame.flags.x == 0) {
@@ -359,6 +452,40 @@ vec3 lightAlong(vec3 origin, vec3 direction) {
   }
 }
 
+vec3 finite(vec3 v) { return any(isnan(v)) || any(isinf(v)) ? vec3(0.0) : v; }
+vec3 limited(vec3 v) {
+  float limit = float(frame.flags.w);
+  return limit > 0.0 ? v * min(1.0, limit / max(luminance(v), 1e-6)) : v;
+}
+
+// One path, taken apart into light, color of the surface, and the rest
+void realtimeSample(ivec2 pixel) {
+  startRandom(uvec2(pixel), frame.realtime.y, frame.frame.z);
+  vec3 origin, direction;
+  cameraRay(vec2(pixel) + 0.5 + frame.jitter.xy, vec2(gl_LaunchSizeEXT.xy), origin, direction);
+  first = FirstSurface(vec3(0.0), vec3(1.0), Guide(-direction, kFar, 0, 1.0));
+  otherWeight = vec3(0.0);
+  looking = true;
+  through = 0;
+  vec3 total = finite(tracePath(origin, direction));
+  looking = false;
+  vec3 direct = finite(first.direct);
+  vec3 light = max(total - direct, 0.0) / first.color;
+  if (luminance(otherWeight) > 0.0) {
+    vec3 other = otherWeight * finite(tracePath(otherOrigin, otherDirection));
+    total += other;
+    direct += limited(other);
+  }
+  imageStore(noisyLight, pixel, vec4(limited(light), 1.0));
+  imageStore(surfaceColor, pixel, vec4(first.color, 1.0));
+  imageStore(directLightImage, pixel, vec4(direct, 1.0));
+  imageStore(guide, pixel, packGuide(first.guide));
+  // The same sample for the slow picture: the plain average, as long as the
+  // camera does not move
+  vec4 before = frame.frame.x == 0 ? vec4(0.0) : imageLoad(accumulated, pixel);
+  imageStore(accumulated, pixel, before + vec4(total, 1.0));
+}
+
 void main() {
   if (pass.showPaths == 1) {
     // One path per invocation, all from the same pixel
@@ -377,6 +504,10 @@ void main() {
   }
 
   ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+  if (frame.realtime.x == 1) {
+    realtimeSample(pixel);
+    return;
+  }
   vec3 sum = vec3(0.0);
   for (uint i = 0; i < frame.frame.y; i++) {
     startRandom(uvec2(pixel), frame.frame.x + i, frame.frame.z);

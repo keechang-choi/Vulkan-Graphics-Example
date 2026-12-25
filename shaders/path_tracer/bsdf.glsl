@@ -62,6 +62,20 @@ vec3 sampleVisibleNormal(vec3 V, float alpha, vec2 u) {
   return normalize(vec3(alpha * Nh.xy, max(0.0, Nh.z)));
 }
 
+// Light that hits a rough surface may bounce from micro facet to micro facet.
+// The model only counts the first bounce, so rough metal gets too dark. This
+// table says which part survives, for 32 values of roughness and of the cosine.
+layout(std430, set = 0, binding = 12) readonly buffer EnergyTable { float energyTable[]; };
+
+float singleBounceEnergy(float roughness, float cosV) {
+  vec2 p = clamp(vec2(cosV, roughness) * 32.0 - 0.5, 0.0, 30.999);
+  uvec2 i = uvec2(p);
+  vec2 f = p - vec2(i);
+  uint at = i.y * 32 + i.x;
+  return mix(mix(energyTable[at], energyTable[at + 1], f.x),
+             mix(energyTable[at + 32], energyTable[at + 33], f.x), f.y);
+}
+
 // ---- The whole surface -----------------------------------------------------
 
 struct Surface {
@@ -70,6 +84,7 @@ struct Surface {
   float alpha;     // roughness squared
   float specularChance;
   bool mirror;     // perfectly smooth: a single direction, no density
+  vec3 energy;     // gives back what the model of rough metal loses
 };
 
 Surface createSurface(vec3 baseColor, float metallic, float roughness, float cosV) {
@@ -78,6 +93,11 @@ Surface createSurface(vec3 baseColor, float metallic, float roughness, float cos
   s.f0 = mix(vec3(0.04), baseColor, metallic);
   s.mirror = roughness < 0.03;
   s.alpha = max(roughness * roughness, 1e-3);
+  s.energy = vec3(1.0);
+  if (frame.repair.x == 1 && !s.mirror) {  // Turquin 2019
+    float single = singleBounceEnergy(roughness, cosV);
+    s.energy += s.f0 * (1.0 - single) / single;
+  }
   // Choose between reflection and diffuse in proportion to what they return.
   float specular = luminance(fresnelSchlick(s.f0, cosV));
   float diffuse = luminance(s.diffuse);
@@ -94,7 +114,7 @@ vec3 evaluate(Surface s, vec3 V, vec3 L) {
   if (!s.mirror) {
     float G2 = 1.0 / (1.0 + smithLambda(V, s.alpha) + smithLambda(L, s.alpha));
     // D F G / (4 V.z L.z) times L.z
-    result += F * ggxD(H, s.alpha) * G2 / (4.0 * V.z);
+    result += s.energy * F * ggxD(H, s.alpha) * G2 / (4.0 * V.z);
   }
   return result;
 }
@@ -124,4 +144,21 @@ float fresnelGlass(float cosV, float eta, out float cosT) {
   float parallel = (cosV - eta * cosT) / (cosV + eta * cosT);
   float orthogonal = (eta * cosV - cosT) / (eta * cosV + cosT);
   return 0.5 * (parallel * parallel + orthogonal * orthogonal);
+}
+
+// Rough glass (Walter 2007): a micro facet that V can see, and then the same
+// as for smooth glass. Returns the new direction, weight: 0 for light that gets
+// lost between the facets.
+vec3 scatterRoughGlass(vec3 V, float alpha, float eta, vec2 u, float choice, out float weight) {
+  vec3 H = sampleVisibleNormal(V, alpha, u);
+  float cosT;
+  float reflected = fresnelGlass(clamp(dot(V, H), 0.0, 1.0), eta, cosT);
+  bool reflects = choice < reflected;
+  vec3 L = reflects ? reflect(-V, H) : normalize(refract(-V, H, eta));
+  weight = (L.z > 0.0) == reflects && L.z != 0.0 ? 1.0 / (1.0 + smithLambda(L, alpha)) : 0.0;
+  if (reflects && weight > 0.0) {
+    float a = 1.0 + smithLambda(V, alpha);
+    weight = a / (a + smithLambda(L, alpha));  // both sides see the same hills
+  }
+  return L;
 }

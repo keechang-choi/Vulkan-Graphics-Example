@@ -41,6 +41,7 @@ public:
     // false: the shader decides about every hit, with a ray query or an any
     // hit shader.
     bool opaque = true;
+    uint8_t mask = 0xff;  // a ray only sees it if they share a bit
   };
 
   AccelerationStructure(const vk::raii::PhysicalDevice& physicalDevice,

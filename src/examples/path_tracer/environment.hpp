@@ -15,7 +15,8 @@ struct Environment {
   Environment(const vk::raii::Device& device, VmaAllocator allocator,
               const vk::raii::Queue& queue,
               const vk::raii::CommandPool& commandPool,
-              const std::string& path);  // of an .hdr file, empty: no sky
+              // of an .hdr file, empty: the same light everywhere
+              const std::string& path, float constant = 0.f);
 
   std::unique_ptr<vgeu::VgeuImage> image;
   vk::raii::Sampler sampler = nullptr;
