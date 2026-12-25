@@ -90,10 +90,11 @@ void main() {
   float z = readDepth(vUv);
   if (z == 0.0) discard;  // background (no fluid)
 
-  // Debug mode: show the (blurred) depth as grayscale, contrast-stretched.
+  // Debug mode: the (blurred) depth, darker with distance, and a new band
+  // every 0.05 world units, like the contour lines of a map.
   if (ssf.texel.z > 0.5) {
-    float gd = clamp((abs(z) - 2.0) / (9.0 - 2.0), 0.0, 1.0);
-    outColor = vec4(vec3(1.0 - gd), 1.0);
+    float band = 0.55 + 0.45 * fract(-z * 20.0);
+    outColor = vec4(vec3(band / (1.0 + 0.1 * z * z)), 1.0);
     gl_FragDepth = hwDepth(z);
     return;
   }

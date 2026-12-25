@@ -276,6 +276,9 @@ CPU 레퍼런스(`yuki-koyama/position-based-fluids`)와 대조해 커널 수식
 | `--pause-at <초>`, `--hide-ui` | 지정한 시뮬레이션 시각에 정지, 패널 숨김 (비교 캡처용) |
 | `--viscosity`, `--surface-tension`, `--floor-friction`, `--dry-rate`, `--film-depth`, `--drop-speed` | 프리셋 값 덮어쓰기. `--preset`과 함께 쓸 때만 적용 |
 | `--spacing`, `--canvas-res` | 입자 간격, 캔버스 해상도 |
+| `--view paint\|water\|particles\|density\|depth\|normals` | 액체를 그리는 중간 단계 보기. 깊이의 줄은 0.05마다 하나 |
+| `--smoothing` | 액체 표면을 흐리는 반경 (월드 단위, 0이면 거의 흐리지 않음) |
+| `--mix additive\|subtractive\|kubelka-munk` | 캔버스에서 색을 섞는 방법 |
 
 ## UI 패널
 

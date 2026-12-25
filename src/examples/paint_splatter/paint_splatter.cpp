@@ -78,6 +78,28 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--pause-at", pauseAt, "pause at this simulated time (s)");
   app.add_flag("--hide-ui", hideUi, "start without the UI panel");
   app.add_option_function<std::string>(
+         "--view",
+         [this](const std::string& name) {
+           if (name == "particles" || name == "density")
+             renderMode = RenderMode::Sprite;
+           if (name == "depth") renderMode = RenderMode::FluidDepthDebug;
+           colorByDensity = name == "density";
+           fluidDebugNormals = name == "normals";
+           fluidWaterMode = name == "water";
+         },
+         "how the liquid is shown: one stage of the drawing, or as water")
+      ->check(CLI::IsMember(
+          {"paint", "water", "particles", "density", "depth", "normals"}));
+  app.add_option("--smoothing", fluidBlurWorldRadius,
+                 "smoothing radius of the liquid surface (world units)");
+  app.add_option_function<std::string>(
+         "--mix",
+         [this](const std::string& name) {
+           mixMode = name == "additive" ? 0 : name == "subtractive" ? 1 : 2;
+         },
+         "how colours mix on the canvas")
+      ->check(CLI::IsMember({"additive", "subtractive", "kubelka-munk"}));
+  app.add_option_function<std::string>(
          "--control",
          [this](const std::string& name) {
            controlOverride = name == "keyboard" ? SpoidControlMode::Keyboard
