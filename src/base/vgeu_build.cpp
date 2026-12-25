@@ -88,6 +88,10 @@ vk::PipelineColorBlendAttachmentState GraphicsPipelineInfo::opaque() {
   return state;
 }
 
+vk::PipelineColorBlendAttachmentState GraphicsPipelineInfo::noColor() {
+  return {};
+}
+
 vk::PipelineColorBlendAttachmentState GraphicsPipelineInfo::alphaBlend() {
   return {true,
           vk::BlendFactor::eSrcAlpha,
@@ -133,16 +137,20 @@ vk::raii::Pipeline createGraphicsPipeline(const vk::raii::Device& device,
                                                      nullptr);
   vk::PipelineRasterizationStateCreateInfo rasterization;
   rasterization.cullMode = info.cullMode;
+  rasterization.frontFace = info.frontFace;
   rasterization.lineWidth = info.lineWidth;
   const vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
   const vk::PipelineDepthStencilStateCreateInfo depthStencil(
-      {}, info.depthTest, info.depthWrite, vk::CompareOp::eLessOrEqual);
+      {}, info.depthTest, info.depthWrite, info.depthCompare, false,
+      info.stencilTest, info.stencil, info.stencil);
   const std::vector<vk::PipelineColorBlendAttachmentState> blends(
       info.colorAttachments, info.blend);
   const vk::PipelineColorBlendStateCreateInfo colorBlend(
       {}, false, vk::LogicOp::eNoOp, blends);
-  const std::vector<vk::DynamicState> dynamicStates{vk::DynamicState::eViewport,
-                                                    vk::DynamicState::eScissor};
+  std::vector<vk::DynamicState> dynamicStates{vk::DynamicState::eViewport,
+                                              vk::DynamicState::eScissor};
+  dynamicStates.insert(dynamicStates.end(), info.dynamicStates.begin(),
+                       info.dynamicStates.end());
   const vk::PipelineDynamicStateCreateInfo dynamic({}, dynamicStates);
 
   return vk::raii::Pipeline(

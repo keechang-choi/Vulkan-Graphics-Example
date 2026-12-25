@@ -48,7 +48,7 @@ display.frag  누적한 합을 샘플 수로 나누고 노출, 톤 매핑, 감�
 
 | 파일 | 내용 |
 | --- | --- |
-| `acceleration_structure` | BLAS(메시의 삼각형 트리)와 TLAS(물체의 트리)를 만든다 |
+| `base/vge_acceleration_structure` | BLAS(메시의 삼각형 트리)와 TLAS(물체의 트리)를 만든다 |
 | `scene` | 장면 네 개, 재질과 광원, shader가 읽는 버퍼 |
 | `environment` | HDR 하늘과, 밝은 곳을 자주 고르기 위한 누적 분포 표 |
 | `path_tracer` | 파이프라인, SBT, 누적, 경로 표시, 저장 |

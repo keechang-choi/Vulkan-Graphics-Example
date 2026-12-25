@@ -191,3 +191,8 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - click a pixel to see the paths of its rays
 - needs a GPU with `VK_KHR_ray_tracing_pipeline`
 - docs: [13_path_tracer.md](docs/13_path_tracer.md)
+
+### [portals](src/examples/portals)
+- mirrors, window glass and portals with the stencil buffer, mirrors in mirrors, walking through portals
+- the same world with rays, to compare pixel by pixel
+- docs: [14_portals.md](docs/14_portals.md)

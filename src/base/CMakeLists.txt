@@ -1,4 +1,7 @@
 file(GLOB BASE_SRC CONFIGURE_DEPENDS *.cpp *.hpp)
+if(EMSCRIPTEN)  # WebGPU has no ray tracing.
+  list(FILTER BASE_SRC EXCLUDE REGEX "vge_acceleration_structure")
+endif()
 
 add_library(base STATIC ${BASE_SRC})
 target_include_directories(base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -26,7 +26,7 @@ foreach(GLSL IN LISTS GLSL_FILES)
   get_filename_component(SPIRV_DIR "${SPIRV}" DIRECTORY)
   file(MAKE_DIRECTORY "${SPIRV_DIR}")
   set(TARGET_ENV "")
-  if(GLSL MATCHES "\\.(rgen|rchit|rmiss)$")
+  if(GLSL MATCHES "\\.(rgen|rchit|rmiss)$|_rt\\.")
     set(TARGET_ENV --target-env vulkan1.2)  # ray tracing needs SPIR-V 1.4
   endif()
   add_custom_command(

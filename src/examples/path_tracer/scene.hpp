@@ -1,6 +1,6 @@
 #pragma once
 
-#include "acceleration_structure.hpp"
+#include "vge_acceleration_structure.hpp"
 #include "vgeu_gltf.hpp"
 
 // std

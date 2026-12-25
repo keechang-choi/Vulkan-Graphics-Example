@@ -68,12 +68,19 @@ struct GraphicsPipelineInfo {
   vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
   bool depthTest = true;
   bool depthWrite = true;
+  vk::CompareOp depthCompare = vk::CompareOp::eLessOrEqual;
+  vk::FrontFace frontFace = vk::FrontFace::eCounterClockwise;
+  bool stencilTest = false;
+  vk::StencilOpState stencil;  // of both sides
+  // More than viewport and scissor
+  std::vector<vk::DynamicState> dynamicStates;
   float lineWidth = 1.f;  // others need the feature wideLines
   uint32_t colorAttachments = 1;
   // The same for all attachments
   vk::PipelineColorBlendAttachmentState blend = opaque();
 
   static vk::PipelineColorBlendAttachmentState opaque();
+  static vk::PipelineColorBlendAttachmentState noColor();
   static vk::PipelineColorBlendAttachmentState alphaBlend();
   static vk::PipelineColorBlendAttachmentState additive();
 };

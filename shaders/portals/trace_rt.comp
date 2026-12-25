@@ -1,0 +1,205 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#define RAY_QUERY
+#include "world.glsl"
+#include "light.glsl"
+#include "../path_tracer/random.glsl"
+
+// The same world with rays. Mirrors and portals need no stencil here: the ray
+// goes on from the other side.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 7, rgba32f) uniform image2D result;
+
+const float kFar = 1e3;
+
+struct Found {
+  float t;  // below 0: nothing
+  vec3 position, normal, geometricNormal, color;
+  float glow;
+};
+
+Found traceObjects(vec3 o, vec3 d) {
+  rayQueryEXT query;
+  rayQueryInitializeEXT(query, scene, gl_RayFlagsNoneEXT, 0xff, o, 0.0, d, kFar);
+  walk(query, o, d);
+  Found found;
+  found.t = -1.0;
+  if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+    return found;
+  Object object = objects[rayQueryGetIntersectionInstanceCustomIndexEXT(query, true)];
+  uint first = object.firstIndex + 3 * rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+  Vertex a = vertices[object.firstVertex + indices[first]];
+  Vertex b = vertices[object.firstVertex + indices[first + 1]];
+  Vertex c = vertices[object.firstVertex + indices[first + 2]];
+  vec2 at = rayQueryGetIntersectionBarycentricsEXT(query, true);
+  vec3 w = vec3(1.0 - at.x - at.y, at);
+  vec4 pu = w.x * a.positionU + w.y * b.positionU + w.z * c.positionU;
+  vec4 nv = w.x * a.normalV + w.y * b.normalV + w.z * c.normalV;
+  mat3 turn = mat3(object.model);
+  found.t = rayQueryGetIntersectionTEXT(query, true);
+  found.position = (object.model * vec4(pu.xyz, 1.0)).xyz;
+  found.normal = normalize(turn * nv.xyz);
+  found.geometricNormal = normalize(cross(turn * (b.positionU.xyz - a.positionU.xyz),
+                                          turn * (c.positionU.xyz - a.positionU.xyz)));
+  found.color = surfaceColor(object, found.position, vec2(pu.w, nv.w));
+  found.glow = object.color.w;
+  return found;
+}
+
+// The nearest mirror, pane or portal before `limit`, or -1
+int nearestSurface(vec3 o, vec3 d, float limit, out float t) {
+  int nearest = -1;
+  t = limit;
+  for (uint i = 0; i < frame.counts.x; i++) {
+    float ti = hitSurface(frame.surfaces[i], o, d);
+    if (ti >= 0.0 && ti < t) {
+      t = ti;
+      nearest = int(i);
+    }
+  }
+  return nearest;
+}
+
+// The only line about mirrors and portals: go on from the other side.
+void passSurface(Surface s, float t, inout vec3 o, inout vec3 d) {
+  o = (s.transform * vec4(o + d * t, 1.0)).xyz;
+  d = normalize(mat3(s.transform) * d);
+}
+
+mat3 frameAround(vec3 n) {  // Duff et al. 2017
+  float s = n.z >= 0.0 ? 1.0 : -1.0;
+  float a = -1.0 / (s + n.z);
+  float b = n.x * n.y * a;
+  return mat3(vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x),
+              vec3(b, s + n.y * n.y * a, -n.y), n);
+}
+
+// Light goes through rough glass in a direction a bit off.
+vec3 scatter(vec3 d) {
+  vec2 u = random2();
+  float r = frame.frosted.x * sqrt(-log(max(1.0 - u.x, 1e-6)));
+  return normalize(frameAround(d) * vec3(r * cos(2.0 * PI * u.y), r * sin(2.0 * PI * u.y), 1.0));
+}
+
+struct Ray { vec3 o; uint depth; vec3 d; float weight; vec3 tint; float pad; };
+
+// The same light as in the rasterized picture (Whitted)
+vec3 trace(vec3 o, vec3 d) {
+  Ray todo[8];
+  int count = 1;
+  todo[0] = Ray(o, 0, d, 1.0, vec3(1.0), 0.0);
+  vec3 sum = vec3(0.0);
+  for (int guard = 0; count > 0 && guard < 96; guard++) {
+    Ray ray = todo[--count];
+    Found found = traceObjects(ray.o, ray.d);
+    float t;
+    int i = nearestSurface(ray.o, ray.d, found.t < 0.0 ? kFar : found.t, t);
+    vec3 weight = ray.weight * ray.tint;
+    if (i < 0) {
+      if (found.t < 0.0) {
+        sum += weight * skyColor(placeOf(ray.o), ray.d);
+      } else {
+        int place = placeOf(found.position);
+        vec3 light = sunLight(found.position, found.normal) + ambientLight(place, found.normal);
+        sum += weight * found.color * (light + found.glow);
+      }
+      continue;
+    }
+    Surface s = frame.surfaces[i];
+    uint kind = uint(s.center.w);
+    bool last = ray.depth >= frame.counts.z;
+    if (kind == kMirror || kind == kPortal) {
+      if (last) {
+        sum += weight * s.color.rgb;
+        continue;
+      }
+      passSurface(s, t, ray.o, ray.d);
+      ray.depth++;
+      if (kind == kMirror) ray.tint *= 0.92;
+    } else {
+      if (kind == kWindow && !last) {
+        float reflected = paneReflection(abs(dot(ray.d, s.normal.xyz)));
+        if (count < 7) {
+          Ray other = ray;
+          passSurface(s, t, other.o, other.d);
+          other.depth++;
+          other.weight *= reflected;
+          todo[count++] = other;
+        }
+        ray.weight *= 1.0 - reflected;
+      }
+      ray.o += ray.d * t;
+      if (kind == kFrosted) {
+        ray.d = scatter(ray.d);
+        ray.weight *= 0.92;
+      }
+    }
+    todo[count++] = ray;
+  }
+  return sum;
+}
+
+// All light: the sky is a light too, and surfaces light each other.
+vec3 tracePath(vec3 o, vec3 d) {
+  vec3 sum = vec3(0.0), weight = vec3(1.0);
+  bool diffuse = false;
+  int bounces = 0;
+  for (int guard = 0; guard < 24; guard++) {
+    Found found = traceObjects(o, d);
+    float t;
+    int i = nearestSurface(o, d, found.t < 0.0 ? kFar : found.t, t);
+    if (i >= 0) {
+      Surface s = frame.surfaces[i];
+      uint kind = uint(s.center.w);
+      if (kind == kWindow || kind == kFrosted) {
+        if (kind == kWindow && random() < paneReflection(abs(dot(d, s.normal.xyz)))) {
+          passSurface(s, t, o, d);
+        } else {
+          o += d * t;
+          if (kind == kFrosted) { d = scatter(d); weight *= 0.92; }
+        }
+      } else {
+        passSurface(s, t, o, d);
+        if (kind == kMirror) weight *= 0.92;
+      }
+      continue;
+    }
+    if (found.t < 0.0) {
+      vec3 sky = skyColor(placeOf(o), d);
+      // sunLight() has counted the disk of the sun already.
+      sum += weight * (diffuse ? min(sky, vec3(1.5)) : sky);
+      break;
+    }
+    if (dot(found.geometricNormal, d) > 0.0) found.geometricNormal = -found.geometricNormal;
+    vec3 n = dot(found.normal, d) < 0.0 ? found.normal : found.geometricNormal;
+    sum += weight * found.color * (sunLight(found.position, n) + found.glow);
+    if (++bounces > 6) break;
+    vec2 u = random2();
+    float r = sqrt(u.x);
+    d = frameAround(n) * vec3(r * cos(2.0 * PI * u.y), r * sin(2.0 * PI * u.y), sqrt(1.0 - u.x));
+    if (dot(d, found.geometricNormal) <= 0.0) break;
+    o = found.position + found.geometricNormal * 2e-3;
+    weight *= found.color;
+    diffuse = true;
+    if (bounces > 2) {  // Russian roulette
+      float survive = min(max(weight.r, max(weight.g, weight.b)), 0.95);
+      if (random() >= survive) break;
+      weight /= survive;
+    }
+  }
+  return sum;
+}
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(vec2(pixel), frame.lens.zw))) return;
+  startRandom(uvec2(pixel), frame.counts.w, frame.flags.w);
+  vec2 ndc = (vec2(pixel) + 0.5) / frame.lens.zw * 2.0 - 1.0;
+  vec3 o = views[0].inverseView[3].xyz;
+  vec3 d = normalize(mat3(views[0].inverseView) * vec3(ndc * frame.lens.xy, 1.0));
+  vec3 color = frame.flags.z == 1 ? tracePath(o, d) : trace(o, d);
+  // The average of all frames since something moved
+  vec3 before = frame.counts.w == 0 ? vec3(0.0) : imageLoad(result, pixel).rgb;
+  imageStore(result, pixel, vec4(mix(before, color, 1.0 / float(frame.counts.w + 1)), 1.0));
+}

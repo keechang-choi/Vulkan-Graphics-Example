@@ -20,8 +20,9 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 11 | [multithreading](../src/examples/multithreading) | 여러 스레드의 커맨드 기록, 시뮬레이션·렌더 스레드 분리 | [11_multithreading.md](11_multithreading.md) |
 | 12 | [fur](../src/examples/fur) | Shell, GPU 시뮬레이션 strand, Kajiya-Kay/Marschner | [12_fur.md](12_fur.md) |
 | 13 | [path_tracer](../src/examples/path_tracer) | 하드웨어 레이 트레이싱, Whitted, path tracing, MIS, HDR 저장 | [13_path_tracer.md](13_path_tracer.md) |
+| 14 | [portals](../src/examples/portals) | 스텐실 거울·유리창·포탈, 재귀, 광선과 비교 | [14_portals.md](14_portals.md) |
 
-11~13은 `--step N`으로 한 단계씩 따라가는 학습용 예제이고, 데스크탑에서만 빌드된다.
+11~14는 `--step N`으로 한 단계씩 따라가는 학습용 예제이고, 데스크탑에서만 빌드된다.
 
 ## 공통 기반 구조 (`src/base/`)
 
@@ -37,6 +38,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | `vgeu_camera` | 카메라 (Arcball / FPS) |
 | `vgeu_ui_overlay` | ImGui 기반 디버그 UI |
 | `vgeu_build` | descriptor, 파이프라인, 버퍼, barrier를 짧게 만드는 함수 |
+| `vge_acceleration_structure` | 레이 트레이싱의 BLAS/TLAS (데스크탑) |
 | `vgeu_utils` | 공통 유틸리티 |
 
 ## 예제 복잡도 흐름
@@ -55,6 +57,8 @@ deferred (독립적 렌더링 기법 — MRT + 조명)
   └─► pbr (IBL)
         ├─► soap_bubble (박막 간섭 + SSR)
         └─► path_tracer (광선 하나부터 오프라인 렌더러까지)
+
+portals (독립적 렌더링 기법: 스텐실 + ray query)
 
 multithreading (독립적 — 스레드와 동기화)
 ```
