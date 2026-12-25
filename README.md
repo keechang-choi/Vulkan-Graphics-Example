@@ -197,3 +197,13 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - mirrors, window glass and portals with the stencil buffer, mirrors in mirrors, walking through portals
 - the same world with rays, to compare pixel by pixel
 - docs: [14_portals.md](docs/14_portals.md)
+
+### [oit](src/examples/oit)
+- order-independent transparency, eight ways side by side: unsorted, sorted, depth peeling, per-pixel linked lists, weighted blended, moments, stochastic, rays
+- glass that cuts through glass, smoke and hair; error, GPU time and memory of each method
+- docs: [15_oit.md](docs/15_oit.md)
+
+### [antialiasing](src/examples/antialiasing)
+- SSAA, MSAA, alpha to coverage, FXAA, SMAA-like, TAA and filtering in the shader, compared with 64 samples per pixel
+- magnifying glass, split view, error, flicker, GPU time and memory
+- docs: [16_antialiasing.md](docs/16_antialiasing.md)

@@ -21,8 +21,10 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 12 | [fur](../src/examples/fur) | Shell, GPU 시뮬레이션 strand, Kajiya-Kay/Marschner | [12_fur.md](12_fur.md) |
 | 13 | [path_tracer](../src/examples/path_tracer) | 하드웨어 레이 트레이싱, Whitted, path tracing, MIS, HDR 저장 | [13_path_tracer.md](13_path_tracer.md) |
 | 14 | [portals](../src/examples/portals) | 스텐실 거울·유리창·포탈, 재귀, 광선과 비교 | [14_portals.md](14_portals.md) |
+| 15 | [oit](../src/examples/oit) | 순서에 상관없는 투명 여덟 가지: peeling, linked list, weighted, moments, stochastic, 광선 | [15_oit.md](15_oit.md) |
+| 16 | [antialiasing](../src/examples/antialiasing) | SSAA, MSAA, 알파 투 커버리지, FXAA, SMAA 방식, TAA, 셰이더 거르기의 결과와 비용 비교 | [16_antialiasing.md](16_antialiasing.md) |
 
-11~14는 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11과 13은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
+11~16은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11과 13은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
 
 ## 공통 기반 구조 (`src/base/`)
 
@@ -38,6 +40,8 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | `vgeu_camera` | 카메라 (Arcball / FPS) |
 | `vgeu_ui_overlay` | ImGui 기반 디버그 UI |
 | `vgeu_build` | descriptor, 파이프라인, 버퍼, barrier를 짧게 만드는 함수 |
+| `vge_shapes` | 상자, 공, 매듭, 여우, 털 같은 모양을 버퍼 하나에 (portals, oit, antialiasing) |
+| `vgeu_compare` | GPU 시간, 셰이더 실행 횟수, 두 그림의 비교와 오차 |
 | `vge_acceleration_structure` | 레이 트레이싱의 BLAS/TLAS (데스크탑) |
 | `vgeu_utils` | 공통 유틸리티 |
 
@@ -59,6 +63,9 @@ deferred (독립적 렌더링 기법 — MRT + 조명)
         └─► path_tracer (광선 하나부터 오프라인 렌더러까지)
 
 portals (독립적 렌더링 기법: 스텐실 + ray query)
+
+oit (투명한 것의 순서)
+  └─► antialiasing (픽셀을 덮은 비율: 확률적 투명 = 알파 투 커버리지, path tracer의 TAA)
 
 multithreading (독립적 — 스레드와 동기화)
 ```
