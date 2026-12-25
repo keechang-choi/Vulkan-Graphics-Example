@@ -47,6 +47,7 @@ struct Options {
   float weight = 0.1f;  // of a new frame
   bool sway = false;    // the camera moves
   bool paused = false;
+  bool statistics = false;
   float time = 0.f;
 };
 
@@ -171,6 +172,7 @@ private:
   } pipelines;
 
   std::unique_ptr<vgeu::GpuTimer> timer;
+  std::unique_ptr<vgeu::WorkCounter> counter;  // with --statistics
   std::unique_ptr<vgeu::PictureCompare> compare;
   float time = 0.f;
   uint32_t drawn = 0;

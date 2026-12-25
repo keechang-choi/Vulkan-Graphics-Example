@@ -81,6 +81,8 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_flag("--count", opts.showCount, "Step 4: color for how many layers");
   app.add_option("--puffs", opts.puffs, "Of smoke")->check(CLI::Range(1, 1500));
   app.add_option("--time", opts.time, "Where the time starts, in seconds");
+  app.add_flag("--statistics", opts.statistics,
+               "At the end, print how often the shaders of the method ran");
   app.add_flag("--paused", opts.paused, "Nothing moves");
 }
 
@@ -144,6 +146,9 @@ void VgeExample::getEnabledExtensions() {
 void VgeExample::getEnabledFeatures() {
   enabledFeatures.samplerAnisotropy =
       physicalDevice.getFeatures().samplerAnisotropy;
+  opts.statistics =
+      opts.statistics && physicalDevice.getFeatures().pipelineStatisticsQuery;
+  enabledFeatures.pipelineStatisticsQuery = opts.statistics;
   enabledFeatures.independentBlend = true;          // steps 5 and 6
   enabledFeatures.fragmentStoresAndAtomics = true;  // step 4
   if (!rayTracing) return;
@@ -195,6 +200,9 @@ void VgeExample::prepare() {
   sampler = vk::raii::Sampler(device, vk::SamplerCreateInfo());
   timer = std::make_unique<vgeu::GpuTimer>(physicalDevice, device,
                                            MAX_CONCURRENT_FRAMES, 3);
+  if (opts.statistics)
+    counter =
+        std::make_unique<vgeu::WorkCounter>(device, MAX_CONCURRENT_FRAMES);
   compare = std::make_unique<vgeu::PictureCompare>(
       device, allocator, pipelineCache, getShadersPath(), renderPass,
       MAX_CONCURRENT_FRAMES, true);
@@ -815,6 +823,7 @@ void VgeExample::render() {
   device.resetFences(*waitFences[currentFrameIndex]);
   prepareFrame();
   timer->read(currentFrameIndex);
+  if (counter) counter->read(currentFrameIndex);
   compare->read(currentFrameIndex);
 #ifndef __EMSCRIPTEN__
   if (drawn >= MAX_CONCURRENT_FRAMES &&
@@ -849,7 +858,9 @@ void VgeExample::recordCommands() {
   recordOpaque();
   timer->mark(*cmd);
   drawCalls = 0;
+  if (counter) counter->begin(*cmd, currentFrameIndex);
   recordMethod(first(), 0);
+  if (counter) counter->end(*cmd);
   timer->mark(*cmd);
   const uint32_t calls = drawCalls;
   if (comparing()) {
@@ -873,8 +884,8 @@ void VgeExample::recordCommands() {
 
 void VgeExample::renderLoopEnding() {
   if (!maxFrames) return;
-  std::cout << "GPU: opaque " << timer->milliseconds(0) << " ms, "
-            << kNames[opts.step - 1] << " " << timer->milliseconds(1) << " ms, "
+  std::cout << "GPU: opaque " << timer->undisturbed(0) << " ms, "
+            << kNames[opts.step - 1] << " " << timer->undisturbed(1) << " ms, "
             << megabytes(first()) << " MB, " << drawCalls
             << " draw calls, sorting " << scene->sortMilliseconds << " ms";
   if (comparing()) {
@@ -886,6 +897,7 @@ void VgeExample::renderLoopEnding() {
     std::cout << ", " << nodesUsed << " of " << nodeCapacity << " nodes";
     if (nodesUsed > nodeCapacity) std::cout << " (too few)";
   }
+  if (counter) std::cout << counter->work();
   std::cout << std::endl;
 }
 

@@ -86,7 +86,7 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_flag("--prefilter", opts.prefilter,
                "Patterns without too small details, for all steps");
   app.add_flag("--hdr-resolve", opts.hdrResolve,
-               "Steps 2 to 4 and 8: average first, then tone mapping");
+               "Steps 2 to 4, 8 and 9: average first, then tone mapping");
   app.add_flag("--show-edges", opts.showEdges,
                "Steps 3 to 6: where the method does something");
   app.add_option("--motion", opts.useMotion,
@@ -99,6 +99,8 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
       ->check(CLI::Range(0.01f, 1.f));
   app.add_flag("--sway", opts.sway, "The camera moves from side to side");
   app.add_option("--time", opts.time, "Where the time starts, in seconds");
+  app.add_flag("--statistics", opts.statistics,
+               "At the end, print how often the shaders of the method ran");
   app.add_flag("--paused", opts.paused, "Nothing moves");
 }
 
@@ -134,6 +136,9 @@ void VgeExample::initVulkan() {
 void VgeExample::getEnabledFeatures() {
   enabledFeatures.samplerAnisotropy =
       physicalDevice.getFeatures().samplerAnisotropy;
+  opts.statistics =
+      opts.statistics && physicalDevice.getFeatures().pipelineStatisticsQuery;
+  enabledFeatures.pipelineStatisticsQuery = opts.statistics;
   enabledFeatures.sampleRateShading = true;  // object_sample.frag
 }
 
@@ -162,6 +167,9 @@ void VgeExample::prepare() {
   linear = vk::raii::Sampler(device, samplerCI);
   timer = std::make_unique<vgeu::GpuTimer>(physicalDevice, device,
                                            MAX_CONCURRENT_FRAMES, 2);
+  if (opts.statistics)
+    counter =
+        std::make_unique<vgeu::WorkCounter>(device, MAX_CONCURRENT_FRAMES);
   compare = std::make_unique<vgeu::PictureCompare>(
       device, allocator, pipelineCache, getShadersPath(), renderPass,
       MAX_CONCURRENT_FRAMES, false);
@@ -494,7 +502,7 @@ void VgeExample::recordMethod(Method method, uint32_t slot) {
       recordTemporal(slot, filter);
       break;
     case Method::kReference:
-      recordReference(slot, 0);
+      recordReference(slot, hdr);
       break;
   }
 }
@@ -558,7 +566,7 @@ void VgeExample::recordReference(uint32_t slot, uint32_t flags) {
                    {count, 0, 0, 0});
     cmd->endRenderPass();
   }
-  recordAverage(slot, kSum, 1, false);
+  recordAverage(slot, kSum, 1, (flags & kFlagHdr) != 0);
 }
 
 // Memory apart from one picture and its depth
@@ -633,6 +641,7 @@ void VgeExample::render() {
   device.resetFences(*waitFences[currentFrameIndex]);
   prepareFrame();
   timer->read(currentFrameIndex);
+  if (counter) counter->read(currentFrameIndex);
   compare->read(currentFrameIndex);
 
   if (!paused && !opts.paused) time += std::min(frameTimer, 0.1f);
@@ -655,7 +664,9 @@ void VgeExample::recordCommands() {
   cmd = &drawCmdBuffers[currentFrameIndex];
   cmd->begin({});
   timer->begin(*cmd, currentFrameIndex);
+  if (counter) counter->begin(*cmd, currentFrameIndex);
   recordMethod(first(), 0);
+  if (counter) counter->end(*cmd);
   timer->mark(*cmd);
   if (comparing()) recordMethod(second(), 1);
   timer->mark(*cmd);
@@ -671,13 +682,14 @@ void VgeExample::recordCommands() {
 
 void VgeExample::renderLoopEnding() {
   if (!maxFrames) return;
-  std::cout << "GPU: " << kNames[opts.step - 1] << " " << timer->milliseconds(0)
+  std::cout << "GPU: " << kNames[opts.step - 1] << " " << timer->undisturbed(0)
             << " ms, " << megabytes(first()) << " MB";
   if (comparing()) {
     std::cout << ", error " << compare->error().mean << ", flicker "
               << compare->error().flicker << " against "
               << kNames[static_cast<int>(second()) - 1];
   }
+  if (counter) std::cout << counter->work();
   std::cout << std::endl;
 }
 

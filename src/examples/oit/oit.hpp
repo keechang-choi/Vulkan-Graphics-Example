@@ -43,6 +43,7 @@ struct Options {
   int puffs = 400;
   float softness = 1.5f;
   bool paused = false;
+  bool statistics = false;
   float time = 0.f;
 };
 
@@ -190,6 +191,7 @@ private:
   } pipelines;
 
   std::unique_ptr<vgeu::GpuTimer> timer;
+  std::unique_ptr<vgeu::WorkCounter> counter;  // with --statistics
   std::unique_ptr<vgeu::PictureCompare> compare;
   float time = 0.f;
   uint32_t frames = 0;  // since something has changed

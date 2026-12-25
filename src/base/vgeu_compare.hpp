@@ -8,6 +8,7 @@
 // std
 #include <array>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -27,9 +28,15 @@ public:
   // The next section ends here. Every frame needs all of them.
   void mark(const vk::raii::CommandBuffer& cmd);
   // Forgets the average, for example after a change of the method.
-  void reset() { used = 0; }
+  void reset() {
+    used = 0;
+    recent.clear();
+  }
 
   float milliseconds(uint32_t section) const { return times[section]; }
+  // The time that one in ten of the last frames stayed below. Other programs
+  // that use the GPU make single frames slower, but never faster.
+  float undisturbed(uint32_t section) const;
 
 private:
   vk::raii::QueryPool pool = nullptr;
@@ -39,7 +46,29 @@ private:
   uint32_t used = 0;
   std::vector<bool> written;  // by frame
   std::vector<float> times;
+  std::vector<std::vector<float>> recent;  // by frame, then by section
 };
+
+// Counts how often the shaders ran between begin and end.
+class WorkCounter {
+public:
+  struct Work {
+    uint64_t vertices = 0, fragments = 0, computes = 0;
+  };
+  // Needs the feature pipelineStatisticsQuery.
+  WorkCounter(const vk::raii::Device& device, uint32_t framesInFlight);
+  void read(uint32_t frame);
+  void begin(const vk::raii::CommandBuffer& cmd, uint32_t frame);
+  void end(const vk::raii::CommandBuffer& cmd);
+  const Work& work() const { return last; }
+
+private:
+  vk::raii::QueryPool pool = nullptr;
+  std::vector<bool> written;  // by frame
+  uint32_t current = 0;
+  Work last;
+};
+std::ostream& operator<<(std::ostream& out, const WorkCounter::Work& work);
 
 // Shows two pictures next to each other, with a magnifying glass, and measures
 // the difference between them.

@@ -30,11 +30,28 @@ void GpuTimer::read(uint32_t frame) {
           .second;
   // The first frames are slower, and the average soon forgets them.
   const float weight = used < 10 ? 1.f : 0.05f;
+  std::vector<float> now(times.size());
   for (size_t i = 0; i < times.size(); i++) {
-    const float ms = static_cast<float>(stamps[i + 1] - stamps[i]) * period;
-    times[i] += (ms - times[i]) * weight;
+    now[i] = static_cast<float>(stamps[i + 1] - stamps[i]) * period;
+    times[i] += (now[i] - times[i]) * weight;
   }
+  constexpr size_t kRecent = 512;
+  if (recent.size() < kRecent)
+    recent.push_back(std::move(now));
+  else
+    recent[used % kRecent] = std::move(now);
   used++;
+}
+
+float GpuTimer::undisturbed(uint32_t section) const {
+  if (recent.empty()) return 0.f;
+  std::vector<float> sorted;
+  for (const std::vector<float>& frame : recent)
+    sorted.push_back(frame[section]);
+  const auto place =
+      sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 10);
+  std::nth_element(sorted.begin(), place, sorted.end());
+  return *place;
 }
 
 void GpuTimer::begin(const vk::raii::CommandBuffer& cmd, uint32_t frame) {
@@ -48,6 +65,45 @@ void GpuTimer::begin(const vk::raii::CommandBuffer& cmd, uint32_t frame) {
 void GpuTimer::mark(const vk::raii::CommandBuffer& cmd) {
   cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *pool,
                      current + next++);
+}
+
+// ---------------------------------------------------------------------------
+
+WorkCounter::WorkCounter(const vk::raii::Device& device,
+                         uint32_t framesInFlight)
+    : written(framesInFlight) {
+  using Bit = vk::QueryPipelineStatisticFlagBits;
+  pool = vk::raii::QueryPool(
+      device, vk::QueryPoolCreateInfo({}, vk::QueryType::ePipelineStatistics,
+                                      framesInFlight,
+                                      Bit::eVertexShaderInvocations |
+                                          Bit::eFragmentShaderInvocations |
+                                          Bit::eComputeShaderInvocations));
+}
+
+void WorkCounter::read(uint32_t frame) {
+  if (!written[frame]) return;
+  const auto numbers = pool.getResults<uint64_t>(frame, 1, 3 * sizeof(uint64_t),
+                                                 3 * sizeof(uint64_t),
+                                                 vk::QueryResultFlagBits::e64)
+                           .second;
+  last = {numbers[0], numbers[1], numbers[2]};
+}
+
+void WorkCounter::begin(const vk::raii::CommandBuffer& cmd, uint32_t frame) {
+  current = frame;
+  cmd.resetQueryPool(*pool, frame, 1);
+  cmd.beginQuery(*pool, frame, {});
+  written[frame] = true;
+}
+
+void WorkCounter::end(const vk::raii::CommandBuffer& cmd) {
+  cmd.endQuery(*pool, current);
+}
+
+std::ostream& operator<<(std::ostream& out, const WorkCounter::Work& work) {
+  return out << ", runs of shaders: " << work.vertices << " vertex, "
+             << work.fragments << " fragment, " << work.computes << " compute";
 }
 
 // ---------------------------------------------------------------------------
