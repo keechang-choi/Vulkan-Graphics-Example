@@ -1,0 +1,50 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#include "frame.glsl"
+#include "shade.glsl"
+#include "layers.glsl"
+// Step 8: one ray for each pixel, up to the first opaque thing. It reports all
+// transparent triangles on its way. Not in the order of the distance: the tree
+// is searched box by box, so the shader has to sort them here too.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 4) readonly buffer Indices { uint indices[]; };
+layout(set = 0, binding = 5) uniform accelerationStructureEXT scene;
+layout(set = 1, binding = 0) uniform sampler2D opaqueDepth;
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D result;
+struct MeshStart { uint firstIndex; uint firstVertex; };
+layout(std430, set = 1, binding = 2) readonly buffer Starts { MeshStart starts[]; };
+
+void main() {
+  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(pixel, ivec2(frame.size.xy)))) return;
+  vec2 ndc = (vec2(pixel) + 0.5) / vec2(frame.size.xy) * 2.0 - 1.0;
+  vec3 view = vec3(ndc * frame.lens.xy, 1.0);
+  float stretch = length(view);
+  vec3 d = mat3(frame.inverseView) * view / stretch, o = cameraPosition();
+  float behind = viewDepth(texelFetch(opaqueDepth, pixel, 0).r) * stretch;
+
+  rayQueryEXT query;
+  rayQueryInitializeEXT(query, scene, gl_RayFlagsNoOpaqueEXT, 0xff, o, frame.lens.z * stretch, d, behind);
+  while (rayQueryProceedEXT(query)) {
+    if (rayQueryGetIntersectionTypeEXT(query, false) !=
+        gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+    uint i = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false);
+    MeshStart start = starts[i];
+    uint first = start.firstIndex + 3 * rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
+    vec2 uv = rayQueryGetIntersectionBarycentricsEXT(query, false);
+    float t = rayQueryGetIntersectionTEXT(query, false);
+    vec3 weights = vec3(1.0 - uv.x - uv.y, uv);
+    vec4 positionU = vec4(0.0), normalV = vec4(0.0);
+    for (int k = 0; k < 3; k++) {
+      Vertex v = vertices[start.firstVertex + indices[first + k]];
+      positionU += weights[k] * v.positionU;
+      normalV += weights[k] * v.normalV;
+    }
+    vec4 c = shade(objects[i], o + d * t, mat3(objects[i].model) * normalV.xyz,
+                   vec2(positionU.w, normalV.w), 1.0);
+    // Never confirmed, so the ray goes on.
+    addLayer(uvec2(packHalf2x16(c.rg), packHalf2x16(c.ba)), t);
+  }
+  imageStore(result, pixel, blendLayers());
+}

@@ -4,6 +4,7 @@
 #include "vgeu_gltf.hpp"
 
 // std
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -15,6 +16,28 @@ namespace vge {
 struct ShapeVertex {
   glm::vec4 positionU;
   glm::vec4 normalV;
+};
+
+// Matches Object in shaders/common/scene.glsl.
+struct SceneObject {
+  glm::mat4 model{1.f};
+  glm::mat4 previousModel{1.f};             // in the frame before
+  glm::vec4 color{1.f};                     // w: alpha
+  glm::vec4 material{0.5f, 0.f, 0.f, 0.f};  // roughness, metallic, pattern
+  uint32_t pattern = 0;
+  uint32_t seed = 0;
+  std::array<uint32_t, 2> pad{};
+};
+enum class Pattern : uint32_t {
+  kPlain,
+  kChecker,
+  kTextured,
+  kSmoke,
+  kHair,
+  kBubble,
+  kFence,
+  kStar,
+  kBumpy
 };
 
 // The simple meshes that scenes are built from, all in one vertex and one index

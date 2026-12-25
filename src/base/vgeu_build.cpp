@@ -142,8 +142,6 @@ vk::raii::Pipeline createGraphicsPipeline(const vk::raii::Device& device,
   rasterization.lineWidth = info.lineWidth;
   vk::PipelineMultisampleStateCreateInfo multisample({}, info.samples);
   multisample.alphaToCoverageEnable = info.alphaToCoverage;
-  multisample.sampleShadingEnable = info.sampleShading;
-  multisample.minSampleShading = 1.f;
   const vk::PipelineDepthStencilStateCreateInfo depthStencil(
       {}, info.depthTest, info.depthWrite, info.depthCompare, false,
       info.stencilTest, info.stencil, info.stencil);
@@ -247,17 +245,18 @@ vk::raii::RenderPass createOffscreenPass(
   using Access = vk::AccessFlagBits;
   const auto output = Stage::eColorAttachmentOutput |
                       Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
-  const auto readers = Stage::eFragmentShader | Stage::eComputeShader;
+  const auto inside = output | Stage::eFragmentShader;
+  const auto outside = inside | Stage::eComputeShader;
   const auto writes =
       Access::eColorAttachmentWrite | Access::eDepthStencilAttachmentWrite;
   const auto reads =
       Access::eColorAttachmentRead | Access::eDepthStencilAttachmentRead;
   const std::array<vk::SubpassDependency, 2> dependencies{
-      vk::SubpassDependency(VK_SUBPASS_EXTERNAL, 0, output | readers,
-                            output | readers, writes | Access::eShaderWrite,
+      vk::SubpassDependency(VK_SUBPASS_EXTERNAL, 0, outside, inside,
+                            writes | Access::eShaderWrite,
                             writes | reads | Access::eShaderRead),
-      vk::SubpassDependency(0, VK_SUBPASS_EXTERNAL, output, output | readers,
-                            writes, writes | reads | Access::eShaderRead)};
+      vk::SubpassDependency(0, VK_SUBPASS_EXTERNAL, output, outside, writes,
+                            writes | reads | Access::eShaderRead)};
   return vk::raii::RenderPass(
       device, vk::RenderPassCreateInfo({}, attachments, subpass, dependencies));
 }

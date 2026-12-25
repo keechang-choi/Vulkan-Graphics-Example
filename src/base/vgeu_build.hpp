@@ -82,8 +82,6 @@ struct GraphicsPipelineInfo {
   std::vector<vk::PipelineColorBlendAttachmentState> blends;
   // With several samples: alpha decides how many of them are covered.
   bool alphaToCoverage = false;
-  // Runs the fragment shader for every sample. Needs sampleRateShading.
-  bool sampleShading = false;
 
   static vk::PipelineColorBlendAttachmentState opaque();
   static vk::PipelineColorBlendAttachmentState noColor();
