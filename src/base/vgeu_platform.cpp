@@ -9,6 +9,9 @@
 #endif
 #endif
 
+// std
+#include <thread>
+
 namespace vgeu {
 void disableErrorDialogs() {
 #ifdef _WIN32
@@ -22,5 +25,26 @@ void disableErrorDialogs() {
   }
 #endif
 #endif
+}
+
+void sleepUntil(std::chrono::steady_clock::time_point time) {
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+  // One timer per thread, closed by Windows at the end of the program.
+  thread_local HANDLE timer = CreateWaitableTimerExW(
+      nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+      TIMER_ALL_ACCESS);
+  if (timer) {
+    const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        time - std::chrono::steady_clock::now());
+    if (wait.count() <= 0) return;
+    LARGE_INTEGER due;
+    due.QuadPart = -(wait.count() / 100);  // relative, in units of 100 ns
+    if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+      WaitForSingleObject(timer, INFINITE);
+      return;
+    }
+  }
+#endif
+  std::this_thread::sleep_until(time);
 }
 }  // namespace vgeu

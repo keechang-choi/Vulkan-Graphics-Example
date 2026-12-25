@@ -99,7 +99,7 @@ void VgeBase::initVulkan() {
   globalAllocator = std::make_unique<vgeu::VgeuAllocator>(
       static_cast<VkDevice>(*device),
       static_cast<VkPhysicalDevice>(*physicalDevice),
-      static_cast<VkInstance>(*instance), apiVersion);
+      static_cast<VkInstance>(*instance), apiVersion, allocatorFlags);
 }
 
 void VgeBase::getEnabledExtensions() {};
@@ -247,18 +247,18 @@ bool VgeBase::renderFrame() {
     lastTimestamp = tEnd;
   }
   tPrevEnd = tEnd;
-  if (submittedFrames == warmUpFrames) measureStart = tEnd;
-  if (maxFrames && submittedFrames + 1 == *maxFrames) measureEnd = tEnd;
   if (maxFrames && submittedFrames >= *maxFrames) return false;
   return true;
 }
 
 void VgeBase::endRenderLoop() {
+  renderLoopEnding();
   device.waitIdle();
   if (maxFrames && submittedFrames > warmUpFrames + 1) {
     const std::chrono::duration<double, std::milli> elapsed =
         measureEnd - measureStart;
-    const uint32_t measured = submittedFrames - warmUpFrames - 1;
+    const uint32_t measured =
+        std::min(submittedFrames.load(), *maxFrames) - warmUpFrames - 1;
     std::cout << "Average frame time: " << elapsed.count() / measured
               << " ms over " << measured << " frames" << std::endl;
   }
@@ -352,7 +352,7 @@ void VgeBase::prepareFrame() {
       return;
     } catch (const vk::OutOfDateKHRError&) {
       // No image was acquired: the frame needs one from the new swapchain.
-      windowResize();
+      swapChainOutdated();
     }
   }
 }
@@ -360,6 +360,11 @@ void VgeBase::prepareFrame() {
 // submit presentation queue
 void VgeBase::submitFrame() {
   submittedFrames++;
+  if (maxFrames) {
+    const auto now = std::chrono::high_resolution_clock::now();
+    if (submittedFrames == warmUpFrames + 1) measureStart = now;
+    if (submittedFrames == *maxFrames) measureEnd = now;
+  }
   if (!screenshotPath.empty() && submittedFrames == maxFrames) {
     vgeu::savePresentImage(physicalDevice, device, commandPool, queue,
                            swapChainData->images[currentImageIndex],
@@ -392,7 +397,7 @@ void VgeBase::submitFrame() {
 
   if ((result == vk::Result::eErrorOutOfDateKHR) ||
       (result == vk::Result::eSuboptimalKHR)) {
-    windowResize();
+    swapChainOutdated();
     if (result == vk::Result::eErrorOutOfDateKHR) {
       return;
     }

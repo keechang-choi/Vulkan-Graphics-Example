@@ -13,6 +13,7 @@
 #include <Vulkan-Hpp/vulkan/vulkan_raii.hpp>
 
 // std
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -55,6 +56,12 @@ public:
   virtual void viewChanged();
   virtual void render() = 0;
   virtual void buildCommandBuffers();
+  // Before the final wait for the GPU: examples with threads stop them here.
+  virtual void renderLoopEnding() {}
+  // The swapchain does not fit to the window any more. Runs on the thread that
+  // calls prepareFrame() and submitFrame(), but only the main thread may call
+  // windowResize().
+  virtual void swapChainOutdated() { windowResize(); }
   std::string getShadersPath();
   std::string getAssetsPath();
   void prepareFrame();
@@ -115,6 +122,8 @@ protected:
   vk::raii::Device device = nullptr;
   // NOTE: not sure, but vma alloctor should be destructed before the device's.
   std::unique_ptr<vgeu::VgeuAllocator> globalAllocator;
+  // Set in getEnabledFeatures(), as buffer addresses need one.
+  VmaAllocatorCreateFlags allocatorFlags = 0;
   vgeu::QueueFamilyIndices queueFamilyIndices;
   void* deviceCreatepNextChain = nullptr;
   vk::raii::Queue queue = nullptr;
@@ -154,14 +163,17 @@ protected:
   uint32_t currentFrameIndex = 0;
   uint32_t currentImageIndex;
 
+  void windowResize();
+  uint32_t getSubmittedFrames() const { return submittedFrames; }
+
 private:
   std::unique_ptr<vgeu::SwapChainData> createSwapChain();
-  void windowResize();
   void updateUIOverlay();
   // TODO: check it necessary
   uint32_t destWidth;
   uint32_t destHeight;
-  uint32_t submittedFrames = 0;
+  // Atomic for examples that call submitFrame() on another thread.
+  std::atomic<uint32_t> submittedFrames{0};
   // Reported average: without the slower first frames and without the last one,
   // which may write the screenshot.
   uint32_t warmUpFrames = 0;

@@ -19,7 +19,8 @@ namespace vgeu {
 class VgeuAllocator {
 public:
   VgeuAllocator(VkDevice device, VkPhysicalDevice physicalDevice,
-                VkInstance instance, uint32_t apiVersion);
+                VkInstance instance, uint32_t apiVersion,
+                VmaAllocatorCreateFlags flags = 0);
   ~VgeuAllocator();
 
   VgeuAllocator(const VgeuAllocator&) = delete;

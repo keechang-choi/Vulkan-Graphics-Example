@@ -16,9 +16,11 @@
 namespace vgeu {
 
 VgeuAllocator::VgeuAllocator(VkDevice device, VkPhysicalDevice physicalDevice,
-                             VkInstance instance, uint32_t apiVersion) {
+                             VkInstance instance, uint32_t apiVersion,
+                             VmaAllocatorCreateFlags flags) {
   // create VMA global allocator
   VmaAllocatorCreateInfo allocatorCI{};
+  allocatorCI.flags = flags;
   allocatorCI.physicalDevice = physicalDevice;
   allocatorCI.device = device;
   allocatorCI.instance = instance;
