@@ -1,6 +1,7 @@
 # Web build (WebAssembly + WebGPU)
 
-All examples also run in a browser, from the same C++ and shader sources.
+The examples also run in a browser, from the same C++ and shader sources. All but
+two and a half: see [what cannot run](#what-cannot-run-in-a-browser).
 
 ```
 .\scripts\setup_web.ps1          # once: Emscripten 7.0.5, Tint, slangc, about 2 GB
@@ -64,6 +65,9 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
 | atomic float addition | a compare and swap loop |
 | 16-bit UNORM textures | 16-bit float |
 | linear filtering of depth | four `texelFetch` |
+| `gl_ClipDistance` | an extension that not every browser has: the distance goes to the fragment shader, which discards ([clip.glsl](../shaders/portals/clip.glsl)) |
+| arrays of textures | the layers of one texture, all with the same size (`createSkinLayers()` of `fur`) |
+| 2 or 8 samples per pixel | only 1 or 4 |
 | blits, clears | render passes |
 | waiting for the GPU | not possible, see below |
 
@@ -72,6 +76,8 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
 - Lines are always 1 pixel wide. Most visible in the trails of `particle`.
 - Data read back from the GPU arrives a few frames later. `vkGetFenceStatus` is
   `VK_NOT_READY` until then, so code must poll a fence, not wait for one.
+- A texture cannot be bound in the pass that draws into it, even if the shader
+  never reads it. A shared `#include` with a `sampler2D` is enough for that.
 - There are no GPU timestamps and no validation layer. WebGPU's own errors are
   shown on the page and in the console.
 - The frame rate is limited by the display.
@@ -86,6 +92,16 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
 - Constant array indices must be in range for every value of the specialization
   constants, also in branches that these constants switch off. Otherwise the
   pipeline is invalid, and only with those values: test every preset.
+
+## What cannot run in a browser
+
+| | Why | What it would take |
+| --- | --- | --- |
+| `path_tracer`, step 7 of `portals` | WebGPU has no acceleration structures, ray queries or ray tracing pipelines, so the hardware that finds the hits is out of reach | an own BVH, built by the CPU and traversed in a compute shader: another renderer, and many times slower |
+| `multithreading` | A thread in a browser is a worker with its own JavaScript objects, and WebGPU objects cannot be used by two of them. There are no secondary command buffers either, only render bundles. Shared memory needs two HTTP headers (COOP, COEP) that many hosts do not set | threads for the simulation only, which is not what the example shows |
+
+`VGE_DESKTOP_ONLY` in [src/examples/CMakeLists.txt](../src/examples/CMakeLists.txt)
+lists these examples. Shaders with `_rt.` in their name are skipped.
 
 ## Checking a change
 

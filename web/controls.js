@@ -47,6 +47,32 @@ export const SCENES = {
     ["helmet", ""],
     ["sphere", "--model sphere"],
   ],
+  portals: [
+    ["walk through", "--step 6"],
+    ["1 stencil", "--step 1"],
+    ["2 mirror", "--step 2"],
+    ["3 window", "--step 3"],
+    ["4 portal", "--step 4"],
+    ["5 mirrors in mirrors", "--step 5"],
+    ["mirrors facing each other", "--step 6 --facing mirrors"],
+    ["portals facing each other", "--step 6 --facing portals"],
+  ],
+  fur: [
+    ["fox", "--step 7"],
+    ["1 shells", "--step 1"],
+    ["2 shaded shells", "--step 2"],
+    ["3 strands", "--step 3"],
+    ["8 grows and falls out", "--step 8"],
+    ...preset([
+      "running-fox", "neon-runner", "fluffy-fox", "poodle-fox", "ringlet-fox",
+      "wavy-fox", "shaggy-fox", "matted-fox", "swirl-fox", "sheep", "afro",
+      "candy-wool", "gold-fox", "gold-ringlets", "copper-curls", "steel-wool",
+      "iron-hedgehog", "glass-urchin", "amber-shell", "neon-anemone",
+      "oil-helmet", "own-helmet", "own-ship", "mohawk-helmet", "hairy-ship",
+      "plastic-brush", "flower-hills", "grass-hills", "wheat-field",
+      "reed-valley", "alpine", "hairy-planet",
+    ]),
+  ],
 };
 
 // [sign, KeyboardEvent.code, meaning], null leaves a gap
@@ -67,6 +93,11 @@ const SPOID = [
 // What a touch does, in the examples that read the mouse: [text, title] for the
 // left, right and middle button.
 const MOUSE = {
+  fur: [
+    ["L comb", "left button: comb the fur, or what the user interface says"],
+    ["R blow", "right button: blow like a hair dryer"],
+    ["M trim", "middle button: cut the fur"],
+  ],
   particle: [
     ["L attract", "left button: attract the particles (model scenes)"],
     ["R repel", "right button: push the particles away (model scenes)"],

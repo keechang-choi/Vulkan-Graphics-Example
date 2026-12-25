@@ -208,9 +208,11 @@ void VgeExample::createTargets() {
                        std::log2(std::max(extent.width, extent.height)));
   copyLevels = std::min(copyLevels, 8u);
   const auto create = [&](vk::Format format, vk::ImageUsageFlags usage,
-                          vk::ImageAspectFlags aspect, uint32_t levels = 1) {
+                          vk::ImageAspectFlags aspect, uint32_t levels = 1,
+                          vk::Extent2D size = {}) {
+    if (size.width == 0) size = extent;
     return std::make_unique<vgeu::VgeuImage>(
-        device, globalAllocator->getAllocator(), format, extent,
+        device, globalAllocator->getAllocator(), format, size,
         vk::ImageTiling::eOptimal, usage, vk::ImageLayout::eUndefined,
         VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
         aspect, levels);
@@ -226,7 +228,11 @@ void VgeExample::createTargets() {
   sceneCopy = create(
       kColorFormat, Usage::eTransferDst | Usage::eTransferSrc | Usage::eSampled,
       color, copyLevels);
-  traced = create(kTraceFormat, Usage::eStorage | Usage::eSampled, color);
+  // Without rays only the binding needs an image. Many phones cannot filter one
+  // with 32 bits.
+  traced = create(rayTracing ? kTraceFormat : kColorFormat,
+                  Usage::eStorage | Usage::eSampled, color, 1,
+                  rayTracing ? extent : vk::Extent2D{1, 1});
   // These two stay in one layout between the frames.
   vgeu::oneTimeSubmit(
       device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
@@ -394,7 +400,7 @@ void VgeExample::createPipelines() {
     pipelines.objects[mirrored] = create("object.vert.spv", objectShader);
     info.blend = Info::noColor();
     pipelines.objectDepth[mirrored] =
-        create("object.vert.spv", "color.frag.spv");
+        create("object.vert.spv", "surface.frag.spv");
     info.blend = Info::alphaBlend();
     info.depthWrite = false;
     pipelines.objectsOver[mirrored] = create("object.vert.spv", objectShader);
@@ -408,15 +414,15 @@ void VgeExample::createPipelines() {
   pipelines.tint = create("fullscreen.vert.spv", "color.frag.spv");
 
   info.depthTest = info.depthWrite = true;
-  pipelines.fill = create("surface.vert.spv", "color.frag.spv");
+  pipelines.fill = create("surface.vert.spv", "surface.frag.spv");
   info.blend = Info::noColor();
   info.stencil = where(Op::eIncrementAndClamp);
   info.depthWrite = false;
-  pipelines.mark = create("surface.vert.spv", "color.frag.spv");
+  pipelines.mark = create("surface.vert.spv", "surface.frag.spv");
   info.depthWrite = true;
   info.depthCompare = vk::CompareOp::eAlways;
   info.stencil = where(Op::eDecrementAndClamp);
-  pipelines.close = create("surface.vert.spv", "color.frag.spv");
+  pipelines.close = create("surface.vert.spv", "surface.frag.spv");
   info.stencil = where(Op::eKeep);
   pipelines.clearDepth = create("fullscreen.vert.spv", "color.frag.spv");
 
@@ -956,14 +962,16 @@ void VgeExample::onUpdateUIOverlay() {
   ImGui::SetWindowSize(ImVec2(380.f, 560.f), ImGuiCond_FirstUseEver);
   StepSettings& s = opts.settings;
   int stepIndex = opts.step - 1;
+  // The last one needs rays.
   if (ImGui::Combo("step", &stepIndex, kStepNames,
-                   static_cast<int>(Step::kCount))) {
+                   static_cast<int>(Step::kCount) - (rayTracing ? 0 : 1))) {
     opts.step = stepIndex + 1;
     s = settingsOf(static_cast<Step>(opts.step));
     restart = true;
   }
-  ImGui::Text("GPU: rasterized %.2f ms, rays %.2f ms", gpuTimes[0],
-              gpuTimes[1]);
+  if (gpuTimes[0] > 0.f)  // the web version has no timers
+    ImGui::Text("GPU: rasterized %.2f ms, rays %.2f ms", gpuTimes[0],
+                gpuTimes[1]);
   ImGui::Text("%zu views, %u draw calls", nodes.size(), drawCalls);
   ImGui::SliderInt("depth", &s.depth, 0, 16);
   ImGui::Checkbox("color for each stencil value", &opts.showDepth);

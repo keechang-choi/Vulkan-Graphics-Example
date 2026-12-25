@@ -33,6 +33,9 @@ set(VGE_ASSETS_pbr models/metal_plate ${HELMET} ${GOLD} ${HDR}
 set(VGE_ASSETS_soap_bubble ${HELMET} ${GOLD} ${SHIP} ${APPLE} ${HDR}
   models/fox
   models/sphere/smooth_sphere.gltf models/sphere/smooth_sphere.bin)
+set(VGE_ASSETS_portals ${FOX})
+set(VGE_ASSETS_fur ${FOX} ${APPLE} ${SHIP} ${HELMET} ${HDR}
+  models/sphere/smooth_sphere.gltf models/sphere/smooth_sphere.bin)
 
 # Smaller textures than on the desktop, see scripts/web_assets.py
 set(VGE_WEB_ASSETS_DIR "${PROJECT_BINARY_DIR}/assets")
@@ -48,6 +51,7 @@ endif()
 # Directories in shaders/ apart from the example's own.
 set(VGE_SHADERS_pbr common)
 set(VGE_SHADERS_soap_bubble common)
+set(VGE_SHADERS_fur common)
 
 find_program(VGE_TINT tint HINTS "$ENV{VGE_TINT_DIR}" "${VGE_TINT_DIR}"
   NO_CMAKE_FIND_ROOT_PATH)
@@ -65,7 +69,8 @@ function(vge_web_shaders DIR OUT_FILES OUT_EMBED)
   set(EMBED "")
   foreach(GLSL IN LISTS GLSL_FILES)
     # cloth.comp works without float atomics on the web.
-    if(NOT GLSL MATCHES "^${DIR}/" OR GLSL MATCHES "no_atomic_add")
+    # WebGPU has no rays (_rt).
+    if(NOT GLSL MATCHES "^${DIR}/" OR GLSL MATCHES "no_atomic_add|_rt\\.")
       continue()
     endif()
     set(WGSL "${VGE_WGSL_DIR}/${GLSL}.wgsl")

@@ -5,8 +5,8 @@ include(Slang)
 file(GLOB CHILDREN CONFIGURE_DEPENDS
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/*")
 
-# They need threads or ray tracing pipelines, which WebGPU does not have.
-set(VGE_DESKTOP_ONLY multithreading fur path_tracer portals)
+# WebGPU has neither command buffers of other threads nor rays.
+set(VGE_DESKTOP_ONLY multithreading path_tracer)
 
 foreach(EXAMPLE IN LISTS CHILDREN)
   if(EMSCRIPTEN AND EXAMPLE IN_LIST VGE_DESKTOP_ONLY)

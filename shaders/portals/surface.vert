@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "world.glsl"
+#define VERTEX
+#include "clip.glsl"
 
 // The rectangle of a surface. A camera that walks through it gets so close that
 // the near plane cuts a hole into it. Then it becomes a box that is open
@@ -12,11 +14,6 @@ layout(push_constant) uniform Draw {
   uint pad;
   vec4 color;
 } draw;
-
-out gl_PerVertex {
-  vec4 gl_Position;
-  float gl_ClipDistance[2];
-};
 
 // Corners of the faces of a cube, the front comes first.
 const int kCorners[36] = int[](0, 1, 3, 0, 3, 2,  4, 5, 7, 4, 7, 6,  0, 1, 5, 0, 5, 4,
@@ -31,6 +28,5 @@ void main() {
   vec4 world = vec4(s.center.xyz + s.right.xyz * s.right.w * x + s.up.xyz * s.up.w * y -
                     s.normal.xyz * draw.thickness * z, 1.0);
   gl_Position = views[draw.view].viewProjection * world;
-  gl_ClipDistance[0] = dot(views[draw.view].clip, world);
-  gl_ClipDistance[1] = 1.0;
+  clipAt(dot(views[draw.view].clip, world), 1.0);
 }

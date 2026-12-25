@@ -209,6 +209,7 @@ struct DescriptorPool {
 struct RenderPass {
   std::vector<VkAttachmentDescription> attachments;
   std::vector<uint32_t> colors;
+  std::vector<uint32_t> resolves;  // empty, or one for each color
   uint32_t depth = VK_ATTACHMENT_UNUSED;
 };
 
@@ -224,6 +225,7 @@ struct Pipeline {
   bool usesPushConstants = false;
   std::optional<VkViewport> viewport;
   std::optional<VkRect2D> scissor;
+  std::optional<uint32_t> stencilReference;  // if it is not dynamic
   // Each vertex becomes an instance with this number of vertices: 6 for points,
   // 2 where a geometry shader draws a line for each vertex.
   uint32_t expand = 0;
@@ -373,6 +375,37 @@ WGPUCompareFunction compareFunction(VkCompareOp op) {
     default:
       fail("compare operation");
   }
+}
+
+WGPUStencilOperation stencilOperation(VkStencilOp op) {
+  switch (op) {
+    case VK_STENCIL_OP_KEEP:
+      return WGPUStencilOperation_Keep;
+    case VK_STENCIL_OP_ZERO:
+      return WGPUStencilOperation_Zero;
+    case VK_STENCIL_OP_REPLACE:
+      return WGPUStencilOperation_Replace;
+    case VK_STENCIL_OP_INCREMENT_AND_CLAMP:
+      return WGPUStencilOperation_IncrementClamp;
+    case VK_STENCIL_OP_DECREMENT_AND_CLAMP:
+      return WGPUStencilOperation_DecrementClamp;
+    case VK_STENCIL_OP_INVERT:
+      return WGPUStencilOperation_Invert;
+    case VK_STENCIL_OP_INCREMENT_AND_WRAP:
+      return WGPUStencilOperation_IncrementWrap;
+    case VK_STENCIL_OP_DECREMENT_AND_WRAP:
+      return WGPUStencilOperation_DecrementWrap;
+    default:
+      fail("stencil operation");
+  }
+}
+WGPUStencilFaceState stencilFace(const VkStencilOpState& state) {
+  WGPUStencilFaceState face = WGPU_STENCIL_FACE_STATE_INIT;
+  face.compare = compareFunction(state.compareOp);
+  face.failOp = stencilOperation(state.failOp);
+  face.depthFailOp = stencilOperation(state.depthFailOp);
+  face.passOp = stencilOperation(state.passOp);
+  return face;
 }
 
 WGPUBlendFactor blendFactor(VkBlendFactor factor) {
@@ -1004,6 +1037,9 @@ void reflect(ShaderModule& module, const std::string& wgsl) {
     } else if (type == "texture_2d<f32>") {
       b.layout.texture.sampleType = WGPUTextureSampleType_Float;
       b.layout.texture.viewDimension = WGPUTextureViewDimension_2D;
+    } else if (type == "texture_2d_array<f32>") {
+      b.layout.texture.sampleType = WGPUTextureSampleType_Float;
+      b.layout.texture.viewDimension = WGPUTextureViewDimension_2DArray;
     } else if (type == "texture_cube<f32>") {
       b.layout.texture.sampleType = WGPUTextureSampleType_Float;
       b.layout.texture.viewDimension = WGPUTextureViewDimension_Cube;
@@ -1088,6 +1124,9 @@ WGPUPipelineLayout createLayout(
       // One stage writes to it, another one only reads.
       if (b.layout.buffer.type == WGPUBufferBindingType_Storage)
         it->second.buffer.type = WGPUBufferBindingType_Storage;
+      // One stage has a sampler for it, another one only the declaration.
+      if (b.layout.texture.sampleType == WGPUTextureSampleType_Float)
+        it->second.texture.sampleType = WGPUTextureSampleType_Float;
       if (b.binding == kViewportBinding) continue;
       if (b.binding == kPushConstantBinding) {
         it->second.buffer.hasDynamicOffset = true;
@@ -1208,16 +1247,23 @@ Pipeline* createGraphicsPipeline(const VkGraphicsPipelineCreateInfo& info) {
       : raster.cullMode == VK_CULL_MODE_BACK_BIT ? WGPUCullMode_Back
                                                  : WGPUCullMode_None;
   if (pipeline->expand) d.primitive.cullMode = WGPUCullMode_None;
-  if (info.pMultisampleState &&
-      info.pMultisampleState->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) {
-    fail("multisampling");
+  if (info.pMultisampleState) {
+    // WebGPU has 1 or 4 samples.
+    const auto& state = *info.pMultisampleState;
+    if (state.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT &&
+        state.rasterizationSamples != VK_SAMPLE_COUNT_4_BIT)
+      fail("this number of samples");
+    if (state.sampleShadingEnable) fail("sample shading");
+    // The bits have the value of the number.
+    d.multisample.count = state.rasterizationSamples;
+    if (state.pSampleMask) d.multisample.mask = *state.pSampleMask;
+    d.multisample.alphaToCoverageEnabled = state.alphaToCoverageEnable;
   }
 
   // depth
   WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
   if (pass.depth != VK_ATTACHMENT_UNUSED) {
     const auto* state = info.pDepthStencilState;
-    if (state && state->stencilTestEnable) fail("stencil test");
     const bool test = state && state->depthTestEnable;
     depth.format = requireFormat(pass.attachments[pass.depth].format).gpu;
     depth.depthWriteEnabled = test && state->depthWriteEnable
@@ -1225,6 +1271,13 @@ Pipeline* createGraphicsPipeline(const VkGraphicsPipelineCreateInfo& info) {
                                   : WGPUOptionalBool_False;
     depth.depthCompare = test ? compareFunction(state->depthCompareOp)
                               : WGPUCompareFunction_Always;
+    if (state && state->stencilTestEnable) {
+      depth.stencilFront = stencilFace(state->front);
+      depth.stencilBack = stencilFace(state->back);
+      depth.stencilReadMask = state->front.compareMask;
+      depth.stencilWriteMask = state->front.writeMask;
+      pipeline->stencilReference = state->front.reference;
+    }
     if (raster.depthBiasEnable &&
         d.primitive.topology == WGPUPrimitiveTopology_TriangleList) {
       depth.depthBias = static_cast<int32_t>(raster.depthBiasConstantFactor);
@@ -1271,6 +1324,8 @@ Pipeline* createGraphicsPipeline(const VkGraphicsPipelineCreateInfo& info) {
       const VkDynamicState state = info.pDynamicState->pDynamicStates[i];
       dynamicViewport |= state == VK_DYNAMIC_STATE_VIEWPORT;
       dynamicScissor |= state == VK_DYNAMIC_STATE_SCISSOR;
+      if (state == VK_DYNAMIC_STATE_STENCIL_REFERENCE)
+        pipeline->stencilReference.reset();
     }
   }
   if (info.pViewportState) {
@@ -1373,8 +1428,8 @@ vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* p) {
   v.lineWidthRange[0] = v.lineWidthRange[1] = 1.f;
   v.pointSizeRange[0] = 1.f;
   v.pointSizeRange[1] = 1024.f;
-  v.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-  v.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+  v.framebufferColorSampleCounts = v.framebufferDepthSampleCounts =
+      VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
 }
 VKAPI_ATTR void VKAPI_CALL
 vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* f) {
@@ -1670,6 +1725,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice,
   d.size = {info->extent.width, info->extent.height, info->arrayLayers};
   d.format = requireFormat(info->format).gpu;
   d.mipLevelCount = info->mipLevels;
+  d.sampleCount = info->samples;
   auto* i = new Image;
   i->info = *info;
   i->gpu = wgpuDeviceCreateTexture(device().gpu, &d);
@@ -1949,6 +2005,10 @@ vkCreateRenderPass(VkDevice, const VkRenderPassCreateInfo* info,
                         info->pAttachments + info->attachmentCount);
   for (uint32_t i = 0; i < subpass.colorAttachmentCount; i++)
     p->colors.push_back(subpass.pColorAttachments[i].attachment);
+  if (subpass.pResolveAttachments) {
+    for (uint32_t i = 0; i < subpass.colorAttachmentCount; i++)
+      p->resolves.push_back(subpass.pResolveAttachments[i].attachment);
+  }
   if (subpass.pDepthStencilAttachment)
     p->depth = subpass.pDepthStencilAttachment->attachment;
   *pass = to<VkRenderPass>(p);
@@ -2040,11 +2100,18 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(
                                               : WGPULoadOp_Clear;
     };
     std::vector<WGPURenderPassColorAttachment> colors;
-    for (uint32_t index : pass->colors) {
+    for (size_t i = 0; i < pass->colors.size(); i++) {
+      const uint32_t index = pass->colors[i];
       WGPURenderPassColorAttachment a = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
       a.view = gpuView(*framebuffer->views[index]);
       a.loadOp = loadOp(pass->attachments[index].loadOp);
       a.storeOp = WGPUStoreOp_Store;
+      if (!pass->resolves.empty() &&
+          pass->resolves[i] != VK_ATTACHMENT_UNUSED) {
+        a.resolveTarget = gpuView(*framebuffer->views[pass->resolves[i]]);
+        if (pass->attachments[index].storeOp != VK_ATTACHMENT_STORE_OP_STORE)
+          a.storeOp = WGPUStoreOp_Discard;
+      }
       if (index < clear.size()) {
         const float* color = clear[index].color.float32;
         a.clearValue = {color[0], color[1], color[2], color[3]};
@@ -2065,8 +2132,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(
                                   ? clear[pass->depth].depthStencil.depth
                                   : 1.f;
       if (hasStencil(attachment.format)) {
-        depth.stencilLoadOp = WGPULoadOp_Clear;
-        depth.stencilStoreOp = WGPUStoreOp_Discard;
+        depth.stencilLoadOp = loadOp(attachment.stencilLoadOp);
+        depth.stencilStoreOp =
+            attachment.stencilStoreOp == VK_ATTACHMENT_STORE_OP_STORE
+                ? WGPUStoreOp_Store
+                : WGPUStoreOp_Discard;
+        if (pass->depth < clear.size())
+          depth.stencilClearValue = clear[pass->depth].depthStencil.stencil;
       }
       d.depthStencilAttachment = &depth;
     }
@@ -2099,6 +2171,10 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer c,
       wgpuRenderPassEncoderSetPipeline(r.render, p->render);
       if (p->viewport) r.setViewport(*p->viewport);
       if (p->scissor) r.setScissor(*p->scissor);
+      if (p->stencilReference) {
+        wgpuRenderPassEncoderSetStencilReference(r.render,
+                                                 *p->stencilReference);
+      }
     }
     r.pushConstantsDirty = true;
   });
@@ -2180,6 +2256,14 @@ VKAPI_ATTR void VKAPI_CALL vkCmdSetScissor(VkCommandBuffer c, uint32_t,
                                            const VkRect2D* scissors) {
   if (count != 1) fail("several scissors");
   record(c, [s = scissors[0]](Replay& r) { r.setScissor(s); });
+}
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilReference(VkCommandBuffer c,
+                                                    VkStencilFaceFlags faces,
+                                                    uint32_t reference) {
+  if (faces != VK_STENCIL_FACE_FRONT_AND_BACK) fail("stencil of one side");
+  record(c, [reference](Replay& r) {
+    wgpuRenderPassEncoderSetStencilReference(r.render, reference);
+  });
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdSetLineWidth(VkCommandBuffer, float) {
   // WebGPU lines are always one pixel wide.
@@ -2809,6 +2893,7 @@ vkGetInstanceProcAddr(VkInstance, const char* name) {
       F(vkCmdBindIndexBuffer),
       F(vkCmdSetViewport),
       F(vkCmdSetScissor),
+      F(vkCmdSetStencilReference),
       F(vkCmdSetLineWidth),
       F(vkCmdDraw),
       F(vkCmdDrawIndexed),

@@ -1,12 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "world.glsl"
+#include "clip.glsl"
 
 // Rough glass: a blurred copy of what is already in the picture
 layout(set = 0, binding = 6) uniform sampler2D sceneCopy;
 layout(location = 0) out vec4 outColor;
 
 void main() {
+  clip();
   vec2 uv = gl_FragCoord.xy / frame.lens.zw;
   // A smaller mip level is blurred, but blocky. Some points around hide that.
   float level = frame.frosted.y;

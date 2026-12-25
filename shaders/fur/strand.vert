@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "fur.glsl"
-#include "light.glsl"
+#include "color.glsl"
 
 // Turns every strand (instance) into a ribbon of quads facing the camera. No
 // vertex buffers: the points come straight from the simulation.

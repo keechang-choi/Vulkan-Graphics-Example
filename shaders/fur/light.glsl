@@ -2,15 +2,7 @@
 
 layout(set = 0, binding = 8) uniform sampler2D shadowMap;
 
-const float PI = 3.14159265;
-
-// texel: color of the model below
-vec3 furColor(vec3 texel, float s, float random) {
-  vec3 color = mix(ubo.rootColor.rgb, ubo.tipColor.rgb, s);
-  color = mix(color, texel * mix(0.55, 1.15, s), ubo.rootColor.w);
-  // Strands differ, or the fur looks like plastic.
-  return color * (1.0 + ubo.tipColor.w * (random - 0.5));
-}
+#include "color.glsl"
 
 // Part of the light that gets to a point. Hair lets some of it through, so the
 // shadow grows with the depth below the first strand that the light meets.
@@ -19,7 +11,7 @@ float lightVisibility(vec3 world, float density) {
   vec4 p = ubo.lightViewProjection * vec4(world, 1.0);
   vec2 uv = p.xy * 0.5 + 0.5;
   if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || p.z > 1.0) return 1.0;
-  vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+  ivec2 size = textureSize(shadowMap, 0);
   // The projection is orthographic, depth is proportional to distance. This is
   // the depth of one unit of distance:
   mat4 m = ubo.lightViewProjection;
@@ -27,7 +19,9 @@ float lightVisibility(vec3 world, float density) {
   float sum = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
-      float first = textureLod(shadowMap, uv + vec2(x, y) * 1.5 * texel, 0.0).r;
+      // Not filtered: the mean of two depths is the depth of nothing.
+      ivec2 texel = ivec2(floor(uv * vec2(size) + vec2(x, y) * 1.5));
+      float first = texelFetch(shadowMap, clamp(texel, ivec2(0), size - 1), 0).r;
       float depth = max((p.z - first) / depthPerUnit - 0.012, 0.0);
       sum += exp(-density * depth);
     }

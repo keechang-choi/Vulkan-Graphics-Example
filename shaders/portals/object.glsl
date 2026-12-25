@@ -1,5 +1,6 @@
 #include "world.glsl"
 #include "light.glsl"
+#include "clip.glsl"
 
 layout(push_constant) uniform Draw { uint view; } draw;
 layout(location = 0) in vec3 inWorld;
@@ -9,6 +10,7 @@ layout(location = 3) flat in uint inObject;
 layout(location = 0) out vec4 outColor;
 
 void main() {
+  clip();
   Object object = objects[inObject];
   View view = views[draw.view];
   vec3 n = normalize(inNormal);

@@ -22,6 +22,11 @@ constexpr uint32_t kPoints = 16;    // of a strand, see fur.glsl
 constexpr uint32_t kGuides = 2048;  // strands in the middle of the clumps
 constexpr uint32_t kMaxStrands = 1u << 17;
 constexpr uint32_t kSkinMaterials = 8;  // as in skin.glsl
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t kSkinBindings = 1;
+#else
+constexpr uint32_t kSkinBindings = 3 * kSkinMaterials;
+#endif
 constexpr float kTimeStep = 1.f / 120.f;
 constexpr vk::Extent2D kShadowSize{2048, 2048};
 constexpr vk::Format kSceneFormat = vk::Format::eR16G16B16A16Sfloat;
@@ -893,8 +898,7 @@ void VgeExample::loadModel() {
   std::vector<uint32_t> materialOf(vertices.size(), 0);
   const auto& materials = model->getMaterials();
   // Without a texture: white
-  const vk::DescriptorImageInfo white =
-      materials.back().occlusionTexture->descriptorInfo;
+  const vgeu::Texture* white = materials.back().occlusionTexture;
   for (size_t i = 0; i < std::min<size_t>(materials.size(), kSkinMaterials);
        i++) {
     const auto& source = materials[i];
@@ -911,11 +915,13 @@ void VgeExample::loadModel() {
     }
     skinMaterials.push_back(material);
     const bool textured = !computed && source.baseColorTexture;
-    skinTextures.push_back(textured ? source.baseColorTexture->descriptorInfo
-                                    : white);
-    skinTextures.push_back(source.metallicRoughnessTexture->descriptorInfo);
-    skinTextures.push_back(source.emissiveTexture->descriptorInfo);
+    skinTextures.push_back(textured ? source.baseColorTexture : white);
+    skinTextures.push_back(source.metallicRoughnessTexture);
+    skinTextures.push_back(source.emissiveTexture);
   }
+#ifdef __EMSCRIPTEN__
+  createSkinLayers();
+#endif
   skinTextures.resize(3 * kSkinMaterials, white);
   if (!computed) {
     for (const auto& range : model->getMaterialRanges())
@@ -1254,7 +1260,7 @@ void VgeExample::createDescriptors() {
           {Type::eStorageBuffer, all},
           {Type::eStorageBuffer, all},
           {Type::eStorageBuffer, all},
-          {Type::eCombinedImageSampler, all, 3 * kSkinMaterials},
+          {Type::eCombinedImageSampler, all, kSkinBindings},
           {Type::eCombinedImageSampler, all},
           {Type::eStorageBuffer, all},
           {Type::eStorageBuffer, all},
@@ -1277,8 +1283,15 @@ void VgeExample::createDescriptors() {
   descriptors->writeAll(4, positionBuffer->descriptorInfo());
   descriptors->writeAll(5, previousBuffer->descriptorInfo());
   descriptors->writeAll(6, brushBuffer->descriptorInfo());
+#ifdef __EMSCRIPTEN__
+  descriptors->writeAll(
+      7, vk::DescriptorImageInfo(skinTextures[0]->descriptorInfo.sampler,
+                                 *skinLayersView,
+                                 vk::ImageLayout::eShaderReadOnlyOptimal));
+#else
   for (uint32_t i = 0; i < skinTextures.size(); i++)
-    descriptors->writeAll(7, skinTextures[i], i);
+    descriptors->writeAll(7, skinTextures[i]->descriptorInfo, i);
+#endif
   descriptors->writeAll(15, skinMaterialBuffer->descriptorInfo());
   descriptors->writeAll(18, lifeBuffer->descriptorInfo());
   descriptors->writeAll(16, dyeBuffer->descriptorInfo());
@@ -1364,6 +1377,49 @@ void VgeExample::windowResized() {
       0, sceneResolved->descriptorImageInfo(
              *sceneSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
 }
+
+#ifdef __EMSCRIPTEN__
+void VgeExample::createSkinLayers() {
+  const auto layers = static_cast<uint32_t>(skinTextures.size());
+  uint32_t size = 1;
+  for (const vgeu::Texture* texture : skinTextures)
+    size = std::max({size, texture->width, texture->height});
+  size = std::min(size, 1024u);
+  const vk::Format format = vk::Format::eR8G8B8A8Unorm;
+  // No memory and no layout transitions: vk_webgpu.cpp needs neither.
+  skinLayers = vk::raii::Image(
+      device, vk::ImageCreateInfo(
+                  {}, vk::ImageType::e2D, format, {size, size, 1}, 1, layers,
+                  vk::SampleCountFlagBits::e1, vk::ImageTiling::eOptimal,
+                  vk::ImageUsageFlagBits::eTransferDst |
+                      vk::ImageUsageFlagBits::eSampled));
+  const vk::ImageSubresourceRange all(vk::ImageAspectFlagBits::eColor, 0, 1, 0,
+                                      layers);
+  skinLayersView = vk::raii::ImageView(
+      device,
+      vk::ImageViewCreateInfo({}, *skinLayers, vk::ImageViewType::e2DArray,
+                              format, {}, all));
+  vgeu::oneTimeSubmit(
+      device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
+        for (uint32_t i = 0; i < layers; i++) {
+          const vgeu::Texture& source = *skinTextures[i];
+          const auto corner = [](uint32_t w, uint32_t h) {
+            return vk::Offset3D(static_cast<int32_t>(w),
+                                static_cast<int32_t>(h), 1);
+          };
+          const auto color = vk::ImageAspectFlagBits::eColor;
+          const vk::ImageBlit blit(
+              {color, 0, 0, 1},
+              {vk::Offset3D{}, corner(source.width, source.height)},
+              {color, 0, i, 1}, {vk::Offset3D{}, corner(size, size)});
+          cmd.blitImage(source.vgeuImage->getImage(),
+                        vk::ImageLayout::eTransferSrcOptimal, *skinLayers,
+                        vk::ImageLayout::eTransferDstOptimal, blit,
+                        vk::Filter::eLinear);
+        }
+      });
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Frame
@@ -1824,8 +1880,9 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::SliderFloat("its speed", &opts.animationSpeed, 0.f, 3.f);
     combo("path", kPaths, opts.path);
   }
-  ImGui::Text("GPU: simulation %.2f, shadow %.2f, scene %.2f ms", gpuTimes[0],
-              gpuTimes[1], gpuTimes[2]);
+  if (gpuTimes[2] > 0.f)  // the web version has no timers
+    ImGui::Text("GPU: simulation %.2f, shadow %.2f, scene %.2f ms", gpuTimes[0],
+                gpuTimes[1], gpuTimes[2]);
 
   const Step step = static_cast<Step>(opts.step);
   if (step >= Step::kSimulation &&

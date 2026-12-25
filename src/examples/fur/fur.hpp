@@ -262,7 +262,14 @@ private:
   float walkingSpeed = 0.f;
   bool hasTexture = false;
   std::vector<SkinMaterial> skinMaterials;
-  std::vector<vk::DescriptorImageInfo> skinTextures;  // 3 of each material
+  std::vector<const vgeu::Texture*> skinTextures;  // 3 of each material
+#ifdef __EMSCRIPTEN__
+  // WebGPU cannot choose from many textures in a shader, only from the layers
+  // of one.
+  void createSkinLayers();
+  vk::raii::Image skinLayers = nullptr;
+  vk::raii::ImageView skinLayersView = nullptr;
+#endif
   std::vector<glm::vec4> vertexColors;
   // Color and material of the model at the root of each strand
   std::unique_ptr<vgeu::VgeuBuffer> skinMaterialBuffer;

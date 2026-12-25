@@ -22,7 +22,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 13 | [path_tracer](../src/examples/path_tracer) | 하드웨어 레이 트레이싱, Whitted, path tracing, MIS, HDR 저장 | [13_path_tracer.md](13_path_tracer.md) |
 | 14 | [portals](../src/examples/portals) | 스텐실 거울·유리창·포탈, 재귀, 광선과 비교 | [14_portals.md](14_portals.md) |
 
-11~14는 `--step N`으로 한 단계씩 따라가는 학습용 예제이고, 데스크탑에서만 빌드된다.
+11~14는 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11과 13은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
 
 ## 공통 기반 구조 (`src/base/`)
 
