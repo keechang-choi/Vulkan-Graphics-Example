@@ -793,7 +793,7 @@ void VgeExample::updateBuffers() {
       glm::vec4(1.f / projection[0][0], 1.f / projection[1][1], kNear, kFar);
   ubo.size = glm::uvec4(extent.width, extent.height, nodeCapacity, 0);
   ubo.bounds = glm::vec4(scene->nearest, scene->farthest, opts.softness,
-                         momentFormat == kColorFormat ? 5e-4f : 5e-7f);
+                         momentFormat == kColorFormat ? 5e-4f : 5e-5f);
   if (std::memcmp(&ubo, &lastUbo, sizeof(ubo)) != 0 || time != lastTime)
     frames = 0;
   lastUbo = ubo;

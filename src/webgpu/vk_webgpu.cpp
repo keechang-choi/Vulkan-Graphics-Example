@@ -292,12 +292,16 @@ FormatInfo formatInfo(VkFormat format) {
   switch (format) {
     case VK_FORMAT_R8_UNORM:
       return {WGPUTextureFormat_R8Unorm, 1};
+    case VK_FORMAT_R8G8_UNORM:
+      return {WGPUTextureFormat_RG8Unorm, 2};
     case VK_FORMAT_R8G8B8A8_UNORM:
       return {WGPUTextureFormat_RGBA8Unorm, 4};
     case VK_FORMAT_R8G8B8A8_SRGB:
       return {WGPUTextureFormat_RGBA8UnormSrgb, 4};
     case VK_FORMAT_B8G8R8A8_UNORM:
       return {WGPUTextureFormat_BGRA8Unorm, 4};
+    case VK_FORMAT_R16_SFLOAT:
+      return {WGPUTextureFormat_R16Float, 2};
     case VK_FORMAT_R16G16_SFLOAT:
       return {WGPUTextureFormat_RG16Float, 4};
     case VK_FORMAT_R16G16B16A16_SFLOAT:
@@ -1499,6 +1503,11 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
                              VK_FORMAT_FEATURE_BLIT_SRC_BIT |
                              VK_FORMAT_FEATURE_BLIT_DST_BIT |
                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+  // Optional, and missing on many phones
+  if ((format == VK_FORMAT_R32_SFLOAT ||
+       format == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+      !wgpuDeviceHasFeature(device().gpu, WGPUFeatureName_Float32Blendable))
+    p->optimalTilingFeatures &= ~VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
 }
 
 // -- device and queue

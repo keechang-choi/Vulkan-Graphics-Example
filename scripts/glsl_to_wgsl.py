@@ -203,7 +203,7 @@ def flip_y(wgsl: str) -> str:
         return wgsl
     entry = wgsl.index("@vertex")
     returned = re.search(r"return (.+);\n}\s*$", wgsl[entry:])
-    member = re.search(r"@builtin\(position\)\s+(\w+)\s*:", wgsl[:entry])
+    member = re.search(r"@builtin\(position\)\s+(?:@invariant\s+)?(\w+)\s*:", wgsl[:entry])
     direct = re.search(r"->\s*@builtin\(position\)", wgsl[entry:])
     if not returned or not (member or direct):
         raise ValueError("no position output found in the vertex shader")

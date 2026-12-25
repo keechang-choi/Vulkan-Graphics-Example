@@ -259,7 +259,9 @@ bool PictureCompare::drawUI(Settings& s, const char* second) {
   if (s.lens) {
     changed |= ImGui::SliderInt("zoom", &s.zoom, 2, 24);
     const ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantCaptureMouse && ImGui::IsMousePosValid()) {
+    // Stays at the place of --lens until the mouse moves.
+    const bool moved = io.MouseDelta.x != 0.f || io.MouseDelta.y != 0.f;
+    if (moved && !io.WantCaptureMouse && ImGui::IsMousePosValid()) {
       s.lensAt = {std::clamp(io.MousePos.x / io.DisplaySize.x, 0.f, 1.f),
                   std::clamp(io.MousePos.y / io.DisplaySize.y, 0.f, 1.f)};
     }

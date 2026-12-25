@@ -340,9 +340,10 @@ void VgeExample::createPipelines() {
       getShadersPath() + "/common/fullscreen.vert.spv";
   Info info;
   info.layout = *sceneLayout;
-  const auto createScene = [&](const char* objects, const char* sky) {
+  const auto createScene = [&](const char* objects, const char* sky,
+                               const char* vertices = "object.vert.spv") {
     ScenePipelines result;
-    info.vertexShader = shaders + "object.vert.spv";
+    info.vertexShader = shaders + vertices;
     info.fragmentShader = shaders + objects;
     info.depthWrite = true;
     result.objects = vgeu::createGraphicsPipeline(device, pipelineCache, info);
@@ -362,7 +363,8 @@ void VgeExample::createPipelines() {
   info.colorAttachments = 1;
   info.samples = static_cast<vk::SampleCountFlagBits>(opts.samples);
   pipelines.samples = createScene("object.frag.spv", "sky.frag.spv");
-  pipelines.perSample = createScene("object_sample.frag.spv", "sky.frag.spv");
+  pipelines.perSample = createScene("object_sample.frag.spv", "sky.frag.spv",
+                                    "object_sample.vert.spv");
   pipelines.randomCoverage =
       createScene("object_random.frag.spv", "sky.frag.spv");
   info.alphaToCoverage = true;
