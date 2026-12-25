@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <random>
 #include <tuple>
 
 namespace vge {
@@ -66,7 +67,10 @@ const std::vector<std::string> kPresets{
     "grass-hills",   "mohawk-helmet", "hairy-ship",    "amber-shell",
     "plastic-brush", "own-helmet",    "own-ship",      "flower-hills",
     "wheat-field",   "reed-valley",   "alpine",        "hairy-planet",
-    "running-fox",   "neon-runner"};
+    "running-fox",   "neon-runner",   "poodle-fox",    "ringlet-fox",
+    "wavy-fox",      "fluffy-fox",    "shaggy-fox",    "matted-fox",
+    "swirl-fox",     "sheep",         "afro",          "candy-wool",
+    "gold-ringlets"};
 const std::vector<std::string> kPaths{"stand", "circle"};
 const std::vector<std::string> kGrasses{"none",   "lawn",  "meadow",   "tall",
                                         "wheat",  "reeds", "lavender", "dry",
@@ -76,8 +80,10 @@ bool isTerrain(const std::string& model) {
   const auto& names = terrainNames();
   return std::find(names.begin(), names.end(), model) != names.end();
 }
-const std::vector<std::string> kLooks{"soft", "long",     "curly",
-                                      "wet",  "hedgehog", "peach"};
+const std::vector<std::string> kLooks{
+    "soft",   "long", "curly",    "wet",    "hedgehog",
+    "peach",  "wavy", "ringlets", "poodle", "afro",
+    "fluffy", "wool", "shaggy",   "matted", "swirl"};
 const std::vector<std::string> kBrushes{"none", "comb",  "blow",
                                         "trim", "pluck", "grow"};
 
@@ -123,8 +129,194 @@ FurStyle createStyle(const std::string& look) {
     style.clump = 0.f;
     style.lay = 0.3f;
     style.stiffness = 0.5f;
+  } else if (look == "wavy") {
+    style.length = 0.5f;
+    style.curlRadius = 0.04f;
+    style.curlTurns = 2.f;
+    style.flatCurls = 1.f;
+    style.randomCurls = 0.3f;
+    style.locks = 0.9f;
+    style.clump = 0.85f;
+    style.randomLength = 0.2f;
+    style.frizz = 0.015f;
+    style.stiffness = 0.2f;
+    style.lay = 1.2f;
+    style.gravity = 6.f;
+  } else if (look == "ringlets") {
+    style.length = 0.5f;
+    style.radius = 0.0018f;
+    style.curlRadius = 0.034f;
+    style.curlTurns = 3.f;
+    style.randomCurls = 0.35f;
+    style.locks = 1.f;
+    style.clump = 0.9f;
+    style.randomLength = 0.1f;
+    style.frizz = 0.01f;
+    style.stiffness = 0.3f;
+    style.lay = 0.6f;
+    style.gravity = 5.f;
+  } else if (look == "poodle") {
+    style.length = 0.17f;
+    style.radius = 0.0014f;
+    style.curlRadius = 0.017f;
+    style.curlTurns = 2.5f;
+    style.randomCurls = 0.6f;
+    style.locks = 0.93f;
+    style.clump = 0.6f;
+    style.randomLength = 0.2f;
+    style.lay = 0.15f;
+    style.gravity = 0.f;
+    style.stiffness = 0.5f;
+    style.strandCount = 130000;
+  } else if (look == "afro") {
+    style.length = 0.34f;
+    style.radius = 0.0013f;
+    style.curlRadius = 0.024f;
+    style.curlTurns = 3.f;
+    style.zigzag = 0.7f;
+    style.randomCurls = 1.f;
+    style.clump = 0.65f;
+    style.randomLength = 0.25f;
+    style.lay = 0.05f;
+    style.gravity = 0.f;
+    style.stiffness = 0.5f;
+    style.frizz = 0.06f;
+    style.strandCount = 130000;
+    style.locks = 0.94f;
+    style.noise = 0.3f;
+    style.noiseSize = 0.2f;
+  } else if (look == "fluffy") {
+    style.length = 0.36f;
+    style.radius = 0.0012f;
+    style.curlRadius = 0.01f;
+    style.randomCurls = 1.f;
+    style.clump = 0.2f;
+    style.randomLength = 0.5f;
+    style.lay = 0.45f;
+    style.gravity = 2.f;
+    style.stiffness = 0.25f;
+    style.frizz = 0.09f;
+    style.noise = 0.35f;
+    style.undercoat = 0.55f;
+    style.strandCount = 130000;
+  } else if (look == "wool") {
+    style.length = 0.2f;
+    style.radius = 0.0015f;
+    style.curlRadius = 0.026f;
+    style.curlTurns = 1.8f;
+    style.randomCurls = 0.7f;
+    style.locks = 0.9f;
+    style.clump = 0.8f;
+    style.randomLength = 0.15f;
+    style.lay = 0.f;
+    style.gravity = 1.f;
+    style.stiffness = 0.5f;
+    style.frizz = 0.05f;
+    style.noise = 0.6f;
+    style.noiseSize = 0.12f;
+    style.undercoat = 0.3f;
+    style.strandCount = 130000;
+  } else if (look == "shaggy") {
+    style.length = 0.55f;
+    style.curlRadius = 0.012f;
+    style.curlTurns = 1.3f;
+    style.randomCurls = 1.f;
+    style.locks = 0.8f;
+    style.clump = 0.7f;
+    style.lay = 0.7f;
+    style.gravity = 5.f;
+    style.stiffness = 0.12f;
+    style.frizz = 0.04f;
+    style.noise = 0.7f;
+    style.noiseSize = 0.28f;
+    style.patchy = 0.5f;
+  } else if (look == "matted") {
+    style.length = 0.3f;
+    style.randomLength = 0.2f;
+    style.clump = 1.f;
+    style.lay = 0.6f;
+    style.gravity = 4.f;
+    style.stiffness = 0.35f;
+    style.frizz = 0.03f;
+    style.noise = 1.3f;
+    style.noiseSize = 0.13f;
+    style.patchy = 0.8f;
+  } else if (look == "swirl") {
+    style.length = 0.2f;
+    style.radius = 0.0013f;
+    style.randomLength = 0.2f;
+    style.clump = 0.1f;
+    style.curlRadius = 0.f;
+    style.lay = 0.5f;
+    style.gravity = 0.f;
+    style.stiffness = 0.35f;
+    style.frizz = 0.015f;
+    style.noise = 1.8f;
+    style.noiseSize = 0.55f;
+    style.strandCount = 130000;
   }
   return style;
+}
+
+// Any fur, always the same one for the same seed
+FurStyle createRandomStyle(int seed) {
+  std::mt19937 generator(static_cast<uint32_t>(seed));
+  // Not std::uniform_real_distribution: its results depend on the compiler.
+  const auto between = [&](float low, float high) {
+    return low + (high - low) * static_cast<float>(generator() >> 8) /
+                     static_cast<float>(1 << 24);
+  };
+  // Most values are 0 for half of the seeds, or everything would look alike.
+  const auto maybe = [&](float high) {
+    const bool on = between(0.f, 1.f) > 0.5f;
+    const float value = between(0.2f, 1.f) * high;
+    return on ? value : 0.f;
+  };
+  FurStyle style;
+  const float size = between(0.f, 1.f);
+  style.length = 0.1f + 0.45f * size * size;
+  style.radius = between(0.0011f, 0.0022f);
+  style.randomLength = between(0.1f, 0.5f);
+  style.curlRadius = maybe(0.035f);
+  style.curlTurns = between(0.8f, 3.5f);
+  style.flatCurls = maybe(1.f);
+  style.zigzag = maybe(1.f);
+  style.randomCurls = between(0.f, 1.f);
+  style.locks = between(0.f, 1.f) > 0.4f ? between(0.85f, 1.f) : 0.f;
+  style.clump = between(0.f, 1.f);
+  style.frizz = between(0.f, 0.12f);
+  style.noise = maybe(1.5f);
+  style.noiseSize = between(0.1f, 0.6f);
+  style.patchy = maybe(0.8f);
+  style.undercoat = maybe(0.6f);
+  style.lay = between(0.f, 1.2f);
+  style.gravity = between(0.f, 7.f);
+  style.stiffness = between(0.1f, 0.5f);
+  style.strandCount = 120000;
+  return style;
+}
+
+// For --set, and in the user interface with the same names
+std::vector<std::pair<std::string, float*>> styleValues(FurStyle& s) {
+  return {{"length", &s.length},
+          {"radius", &s.radius},
+          {"taper", &s.taper},
+          {"random-length", &s.randomLength},
+          {"curl-radius", &s.curlRadius},
+          {"curl-turns", &s.curlTurns},
+          {"flat-curls", &s.flatCurls},
+          {"zigzag", &s.zigzag},
+          {"random-curls", &s.randomCurls},
+          {"locks", &s.locks},
+          {"clump", &s.clump},
+          {"frizz", &s.frizz},
+          {"noise", &s.noise},
+          {"noise-size", &s.noiseSize},
+          {"patchy", &s.patchy},
+          {"undercoat", &s.undercoat},
+          {"lay", &s.lay},
+          {"gravity", &s.gravity},
+          {"stiffness", &s.stiffness}};
 }
 
 int indexOf(const std::vector<std::string>& names, const std::string& name) {
@@ -208,6 +400,11 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--shadow", opts.shadow)->check(CLI::Range(0.f, 1.f));
   app.add_option("--strands", opts.strandCount)
       ->check(CLI::Range(1, int(kMaxStrands)));
+  app.add_option("--random-fur", opts.randomFur,
+                 "Any fur, the same one for the same number")
+      ->check(CLI::Range(1, 1000000));
+  app.add_option("--set", opts.set,
+                 "Values of the look, such as noise=0.5 curl-radius=0.03");
   app.add_option("--length", opts.length, "Of the strands, the fox is 2 high")
       ->check(CLI::Range(0.02f, 2.f));
 }
@@ -242,7 +439,19 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   if (given.dye >= 0.f) opts.textureAmount = given.dye;
   if (!given.pattern.empty()) opts.pattern = given.pattern;
   if (given.strandCount > 0) opts.style.strandCount = given.strandCount;
+  if (given.randomFur > 0) opts.style = createRandomStyle(given.randomFur);
   if (given.length > 0.f) opts.style.length = given.length;
+  for (const std::string& entry : given.set) {
+    const size_t split = entry.find('=');
+    bool known = false;
+    for (const auto& [name, value] : styleValues(opts.style)) {
+      if (split == std::string::npos || entry.substr(0, split) != name)
+        continue;
+      *value = std::strtof(entry.c_str() + split + 1, nullptr);
+      known = true;
+    }
+    if (!known) throw std::runtime_error("--set " + entry + ": unknown");
+  }
 }
 
 void VgeExample::applyLook() { opts.style = createStyle(opts.look); }
@@ -444,6 +653,40 @@ void VgeExample::applyPreset() {
     style.length = 0.4f;
     opts.animation = 0;
     opts.path = "circle";
+  } else if (name == "poodle-fox") {
+    use("fox", "poodle", "hair");
+  } else if (name == "ringlet-fox") {
+    use("fox", "ringlets", "hair");
+  } else if (name == "wavy-fox") {
+    use("fox", "wavy", "hair");
+  } else if (name == "fluffy-fox") {
+    use("fox", "fluffy", "hair");
+  } else if (name == "shaggy-fox") {
+    use("fox", "shaggy", "hair");
+  } else if (name == "matted-fox") {
+    use("fox", "matted", "hair");
+  } else if (name == "swirl-fox") {
+    use("fox", "swirl", "hair");
+  } else if (name == "sheep") {
+    use("fox", "wool", "hair");
+    opts.textureAmount = 0.f;
+    opts.randomColor = 0.2f;
+    opts.rootColor = {0.42f, 0.34f, 0.24f};
+    opts.tipColor = {0.88f, 0.82f, 0.70f};
+  } else if (name == "afro") {
+    use("sphere", "afro", "hair");
+    opts.textureAmount = 0.f;
+    opts.rootColor = {0.02f, 0.012f, 0.008f};
+    opts.tipColor = {0.12f, 0.06f, 0.03f};
+  } else if (name == "candy-wool") {
+    use("torus", "wool", "hair");
+    style.length = 0.28f;
+    opts.rootColor = {0.75f, 0.20f, 0.42f};
+    opts.tipColor = {1.f, 0.62f, 0.78f};
+  } else if (name == "gold-ringlets") {
+    use("sphere", "ringlets", "gold");
+    style.length = 0.75f;
+    style.curlRadius = 0.05f;
   } else if (name == "neon-runner") {
     use("fox", "soft", "neon");
     style.length = 0.3f;
@@ -1144,6 +1387,15 @@ void VgeExample::updateMouse() {
   brushPressed = pressed;
 }
 
+// Round curls need more than the points of the simulation.
+uint32_t VgeExample::strandDetail() const {
+  const FurStyle& style = opts.style;
+  const bool round = opts.step >= static_cast<int>(Step::kStyle) &&
+                     style.curlRadius > 0.012f && style.curlTurns > 1.f &&
+                     style.zigzag < 0.5f;
+  return round ? 2 : 1;
+}
+
 glm::vec3 VgeExample::walkingDirection() const {
   const glm::vec3 ahead = glm::normalize(glm::vec3(modelMatrix[2]));
   return glm::mat3(
@@ -1235,6 +1487,11 @@ void VgeExample::updateUniforms() {
   ubo.style = styled ? glm::vec4(style.curlRadius, style.curlTurns, style.frizz,
                                  style.clump)
                      : glm::vec4(0.f);
+  ubo.curls =
+      glm::vec4(style.flatCurls, style.randomCurls, style.locks, style.zigzag);
+  ubo.noise = styled ? glm::vec4(style.noise, std::max(style.noiseSize, 0.02f),
+                                 style.patchy, style.undercoat)
+                     : glm::vec4(0.f, 1.f, 0.f, 0.f);
   ubo.physics =
       glm::vec4(style.gravity, style.stiffness, style.damping, style.inertia);
   ubo.wind = glm::vec4(opts.wind, opts.gusts);
@@ -1462,7 +1719,7 @@ void VgeExample::recordShadow(const vk::raii::CommandBuffer& cmd) {
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.bodyShadow);
     cmd.draw(static_cast<uint32_t>(indices.size()), 1, 0, 0);
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.strandShadow);
-    cmd.draw(6 * (kPoints - 1), opts.style.strandCount, 0, 0);
+    cmd.draw(6 * (kPoints - 1) * strandDetail(), opts.style.strandCount, 0, 0);
   }
   cmd.endRenderPass();
 }
@@ -1492,7 +1749,7 @@ void VgeExample::recordScene(const vk::raii::CommandBuffer& cmd) {
   cmd.draw(indexCount, 1, 0, 0);
   if (drawsStrands()) {
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.strand);
-    cmd.draw(6 * (kPoints - 1), opts.style.strandCount, 0, 0);
+    cmd.draw(6 * (kPoints - 1) * strandDetail(), opts.style.strandCount, 0, 0);
   } else {
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipelines.shell);
     cmd.draw(indexCount, opts.shellCount, 0, 0);
@@ -1535,6 +1792,15 @@ void VgeExample::onUpdateUIOverlay() {
     applyLook();
     applyMaterial();
     resetStrands = true;
+  }
+  if (opts.step >= static_cast<int>(Step::kStyle)) {
+    if (ImGui::Button("random fur")) {
+      opts.randomFur++;
+      opts.style = createRandomStyle(opts.randomFur);
+      resetStrands = true;
+    }
+    ImGui::SameLine();
+    ImGui::Text("--random-fur %d", opts.randomFur);
   }
   if (opts.step >= static_cast<int>(Step::kMaterial)) {
     if (combo("material", kMaterials, opts.material)) {
@@ -1636,7 +1902,15 @@ void VgeExample::onUpdateUIOverlay() {
       ImGui::SliderFloat("clumps", &style.clump, 0.f, 1.f);
       ImGui::SliderFloat("curl radius", &style.curlRadius, 0.f, 0.06f);
       ImGui::SliderFloat("curl turns", &style.curlTurns, 0.f, 6.f);
+      ImGui::SliderFloat("flat curls", &style.flatCurls, 0.f, 1.f);
+      ImGui::SliderFloat("zigzag", &style.zigzag, 0.f, 1.f);
+      ImGui::SliderFloat("random curls", &style.randomCurls, 0.f, 1.f);
+      ImGui::SliderFloat("locks", &style.locks, 0.f, 1.f);
       ImGui::SliderFloat("frizz", &style.frizz, 0.f, 0.4f);
+      ImGui::SliderFloat("noise", &style.noise, 0.f, 2.f);
+      ImGui::SliderFloat("noise size", &style.noiseSize, 0.05f, 1.f);
+      ImGui::SliderFloat("patchy", &style.patchy, 0.f, 1.f);
+      ImGui::SliderFloat("undercoat", &style.undercoat, 0.f, 0.9f);
       ImGui::SliderFloat("thin tips", &style.taper, 0.f, 1.f);
       ImGui::Checkbox("fade strands thinner than a pixel", &opts.fadeThin);
     }

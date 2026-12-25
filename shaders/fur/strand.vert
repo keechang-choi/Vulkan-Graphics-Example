@@ -34,7 +34,7 @@ float patches(vec2 p) {
 vec3 pointOf(uint strand, uint clump, int i) {
   vec3 p = positions[strand * uint(kPoints) + uint(i)].xyz;
   bool together = lives[strand].falling == 0.0 && lives[clump].falling == 0.0;
-  if (ubo.style.w > 0.0 && clump != strand && together) {
+  if (ubo.style.w > 0.0 && clump != strand && together && !isUndercoat(strand, roots[strand].random)) {
     // Tips come together around the guide strand, like wet or dirty fur.
     float s = float(i) / float(kPoints - 1);
     vec3 own = p;
@@ -54,15 +54,29 @@ void main() {
   const int corner = gl_VertexIndex % 6;
   const int side = (corner == 1 || corner == 2 || corner == 4) ? 1 : 0;
   const int next = (corner == 2 || corner == 4 || corner == 5) ? 1 : 0;
-  int i = gl_VertexIndex / 6 + next;
+  // A curl has only a few points per turn. A smooth curve through them
+  // (Catmull-Rom) hides the corners, the simulation does not need more points.
+  int detail = int(ubo.detail.x);
+  int piece = gl_VertexIndex / 6 + next;
+  int i = min(piece / detail, kPoints - 2 + int(detail == 1));
+  float f = float(piece - i * detail) / float(detail);
   uint strand = uint(gl_InstanceIndex);
   Root root = roots[strand];
 
   vec3 p = pointOf(strand, root.clump, i);
   vec3 before = pointOf(strand, root.clump, max(i - 1, 0));
   vec3 after = pointOf(strand, root.clump, min(i + 1, kPoints - 1));
-  vec3 T = normalize(after - before + 1e-7);
-  float s = float(i) / float(kPoints - 1);
+  vec3 tangent = after - before;
+  if (detail > 1) {
+    vec3 last = pointOf(strand, root.clump, min(i + 2, kPoints - 1));
+    vec3 a = 2.0 * p, b = after - before;
+    vec3 c = 2.0 * before - 5.0 * p + 4.0 * after - last;
+    vec3 d = 3.0 * p - before - 3.0 * after + last;
+    p = 0.5 * (a + f * (b + f * (c + f * d)));
+    tangent = b + f * (2.0 * c + 3.0 * f * d);
+  }
+  vec3 T = normalize(tangent + 1e-7);
+  float s = (float(i) + f) / float(kPoints - 1);
 
   float w = 1.0 - root.u - root.v;
   uint i0 = indices[3 * root.triangle];

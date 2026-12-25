@@ -35,7 +35,15 @@ struct FurStyle {
   float randomLength = 0.45f;
   float curlRadius = 0.004f;
   float curlTurns = 1.f;
-  float frizz = 0.05f;
+  float flatCurls = 0.f;    // 0: helix, 1: waves in a plane
+  float zigzag = 0.f;       // sharp bends instead of round ones
+  float randomCurls = 0.f;  // differences in size and number
+  float locks = 0.f;        // 1: all strands of a clump curl the same way
+  float frizz = 0.05f;      // every point of every strand on its own
+  float noise = 0.f;        // smooth: neighbors bend alike
+  float noiseSize = 0.3f;
+  float patchy = 0.f;     // short in some places, same size as the noise
+  float undercoat = 0.f;  // part of the strands that is short and woolly
   float clump = 0.35f;
   float lay = 0.9f;  // how flat it lies along the body
   float gravity = 6.f;
@@ -91,8 +99,10 @@ struct Options {
   float patternSize = 0.3f;
   float skyIntensity = 1.5f;
   bool showSky = true;
-  int strandCount = 0;  // 0: from the look
-  float length = 0.f;   // 0: from the look
+  int strandCount = 0;           // 0: from the look
+  float length = 0.f;            // 0: from the look
+  int randomFur = 0;             // seed, 0: from the look
+  std::vector<std::string> set;  // name=value
 
   glm::vec3 rootColor{0.20f, 0.10f, 0.05f};
   glm::vec3 tipColor{0.62f, 0.40f, 0.22f};
@@ -152,6 +162,9 @@ struct FurUbo {
   glm::vec4 plantMore{0.f};
   glm::vec4 life{0.f};
   glm::vec4 place{0.f};
+  glm::vec4 curls{0.f};
+  glm::vec4 noise{0.f};
+  glm::vec4 detail{1.f};
 };
 
 struct RestVertex {
@@ -227,6 +240,7 @@ private:
   void recordSimulation(const vk::raii::CommandBuffer& cmd);
   void recordShadow(const vk::raii::CommandBuffer& cmd);
   void recordScene(const vk::raii::CommandBuffer& cmd);
+  uint32_t strandDetail() const;
   bool drawsStrands() const { return opts.step >= int(Step::kStrands); }
 
   // The sky as a light, in the forms that PBR needs

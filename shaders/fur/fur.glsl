@@ -68,10 +68,18 @@ layout(std140, set = 0, binding = 0) uniform FurUbo {
   vec4 plantMore;       // patches of other colors, difference between materials
   vec4 life;            // seconds to grow (0: off), fall out per second, grow again, start
   vec4 place;           // of the walking fox, w: 1 if it walks
+  vec4 curls;           // 1: waves instead of a helix, differences, 1: the same in a clump, 1: zigzag
+  vec4 noise;           // bends neighbors alike, size of its bumps, patches of short fur, undercoat
+  vec4 detail;          // pieces that are drawn between two points of a strand
 } ubo;
 
 // Strands of the same material as the model below them
 bool isOwn() { return ubo.surface.w > 1.5; }
+
+// The short hairs below the others. The guides are never among them.
+bool isUndercoat(uint strand, float random) {
+  return strand >= kGuides && fract(random * 61.7) < ubo.noise.w;
+}
 
 const float kBrushComb = 1.0;
 const float kBrushBlow = 2.0;
@@ -91,4 +99,16 @@ vec3 hash33(vec3 p) {
   p = fract(p * vec3(0.1031, 0.1030, 0.0973));
   p += dot(p, p.yxz + 33.33);
   return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+// Smooth random values: hash33 at the corners of a grid, mixed in between
+vec3 noise33(vec3 p) {
+  vec3 cell = floor(p), f = smoothstep(0.0, 1.0, fract(p));
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    vec3 corner = vec3(i & 1, (i >> 1) & 1, i >> 2);
+    vec3 w = mix(1.0 - f, f, corner);
+    sum += w.x * w.y * w.z * hash33(cell + corner + 71.0);
+  }
+  return sum;
 }
