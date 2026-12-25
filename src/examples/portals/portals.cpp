@@ -472,7 +472,12 @@ void VgeExample::moveCamera() {
     const float yaw = viewerTransform.rotation.y;
     const glm::vec3 forward =
         glm::mat3(s.transform) * glm::vec3{std::sin(yaw), 0.f, std::cos(yaw)};
-    viewerTransform.translation = glm::vec3(s.transform * glm::vec4(to, 1.f));
+    // A bit beyond the other portal. Exactly on it, the next step would seem
+    // to go through it again.
+    const glm::vec3 beyond =
+        to - glm::vec3(s.normal) * (a > 0.f ? 1e-3f : -1e-3f);
+    viewerTransform.translation =
+        glm::vec3(s.transform * glm::vec4(beyond, 1.f));
     viewerTransform.rotation.y = std::atan2(forward.x, forward.z);
     camera.setViewYXZ(viewerTransform.translation, viewerTransform.rotation);
     break;
