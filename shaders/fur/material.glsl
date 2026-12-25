@@ -6,6 +6,10 @@ layout(set = 0, binding = 12) uniform samplerCube irradianceMap;   // blurred fo
 layout(set = 0, binding = 13) uniform samplerCube reflectionMap;   // blurrier with every mip level
 layout(set = 0, binding = 14) uniform sampler2D brdfTable;
 
+// Of the strand that is shaded
+float strandMetallic = ubo.material.x;
+float strandRoughness = ubo.shading.z;
+
 vec3 skyReflection(vec3 direction, float roughness) {
   return min(textureLod(reflectionMap, direction, roughness * 4.0).rgb, 30.0) * ubo.surface.y;
 }
@@ -35,10 +39,10 @@ float ggx(float cosine, float alpha) {
 // One normal of the strand. h: place across the strand, -1 to 1
 vec3 shadeCylinder(vec3 world, vec3 T, vec3 V, float h, vec3 bodyNormal, vec3 color, float s,
                    float visibility) {
-  float metallic = ubo.material.x;
+  float metallic = strandMetallic;
   float transmission = ubo.material.y;
   float ior = ubo.material.z;
-  float roughness = max(ubo.shading.z, 0.04);
+  float roughness = max(strandRoughness, 0.04);
   vec3 L = ubo.lightDirection.xyz;
 
   // The side that faces the viewer, and the direction across
@@ -73,6 +77,12 @@ vec3 shadeCylinder(vec3 world, vec3 T, vec3 V, float h, vec3 bodyNormal, vec3 co
   vec3 F1 = F0 + (1.0 - F0) * pow(1.0 - cosV, 5.0);
   vec3 matte = (1.0 - F1) * (1.0 - metallic) * (1.0 - transmission) * color;
   result += matte * (texture(irradianceMap, N).rgb * ubo.surface.y * mix(0.3, 1.0, s) + lamp * 0.8);
+
+  if (ubo.plant.w > 0.0) {
+    // A leaf is thin: seen against the light it shines, in a more yellow green.
+    float behind = max(-dot(N, L), 0.0) * (0.5 + 0.5 * pow(max(-dot(V, L), 0.0), 2.0));
+    result += ubo.plant.w * color * vec3(1.35, 1.15, 0.5) * behind * ubo.lightDirection.w * visibility;
+  }
 
   if (transmission > 0.0) {
     // Glass: across the strand it is a circle. The light bends at the front and

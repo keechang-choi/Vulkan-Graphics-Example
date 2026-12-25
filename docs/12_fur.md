@@ -18,10 +18,13 @@
 | 6 | 뭉침, 곱슬, 잔털, 가는 끝, 픽셀보다 얇은 가닥 처리 |
 | 7 | 재질: 철, 금, 구리, 유리, 호박, 플라스틱, 네온, 기름막. 하늘(IBL)을 비추는 PBR |
 
-- 모델: `--model sphere|fox|apple|helmet|ship|torus|knot|cube|hills|seashell`, 다른 파일은 `--model-file 경로.gltf`
+- 모델: `--model sphere|fox|apple|helmet|ship|torus|knot|cube|seashell`, 다른 파일은 `--model-file 경로.gltf`
 - 스타일: `--look soft|long|curly|wet|hedgehog|peach`, 여우 동작: `--animation -1..2`
-- 재질(7단계): `--material hair|iron|gold|copper|glass|amber|plastic|neon|oil`, 털이 나는 곳: `--pattern all|top|stripes|spots|mohawk`
-- 프리셋(7단계): `--preset steel-wool|iron-hedgehog|glass-urchin|gold-fox|copper-curls|neon-anemone|oil-helmet|grass-hills|mohawk-helmet|hairy-ship|amber-shell|plastic-brush`
+- 지형(7단계): `--model hills|dunes|mountain|island|valley|terraces|planet`
+- 풀(7단계): `--grass lawn|meadow|tall|wheat|reeds|lavender|dry|frozen|alien`. 지형이 아닌 모델에도 심을 수 있다 (`--model helmet --grass meadow`)
+- 재질(7단계): `--material own|leaf|hair|iron|gold|copper|glass|amber|plastic|neon|oil`, 털이 나는 곳: `--pattern all|top|stripes|spots|mohawk`
+- 프리셋(7단계): `--preset steel-wool|iron-hedgehog|glass-urchin|gold-fox|copper-curls|neon-anemone|oil-helmet|grass-hills|mohawk-helmet|hairy-ship|amber-shell|plastic-brush|own-helmet|own-ship|flower-hills|wheat-field|reed-valley|alpine|hairy-planet`
+- `--dye 0..1`: 다른 재질의 가닥에도 모델의 텍스처 색을 섞는다 (`--model apple --material glass --dye 1`). `--vary 0..1`: `own`에서 부위별 차이의 크기
 - 마우스(4단계부터): 왼쪽 빗기, 오른쪽 불기, 가운데 자르기. 왼쪽 버튼의 역할은 UI에서 바꾼다. "grow back"이 원래대로 되돌린다
 - `--brush comb|blow|trim`: 창 없이 실행할 때 붓이 스스로 움직인다
 
@@ -48,6 +51,10 @@ composite        톤 매핑과 UI
 
 - **원기둥으로 본 재질** (`material.glsl`): 띠의 폭 방향 위치 `h`(-1~1)로 원기둥의 법선을 되살리고, 그 법선으로 GGX와 IBL을 계산한다. 가닥이 한 픽셀보다 얇으면 법선 셋의 평균을 쓴다.
 - **유리 가닥** (`shadeCylinder`): 단면은 원이다. 빛은 들어갈 때와 나올 때 같은 각도로 꺾이고, 가닥 방향 성분은 그대로다. 비스듬한 빛은 굴절률을 `sqrt(n² - sin²θ) / cosθ`로 바꾸면(Bravais) 2D 문제로 풀린다. 지나온 길이만큼 색이 짙어진다.
+
+- **모델의 재질을 물려받기** (`dye.comp`, `--material own`): 시작할 때 한 번, 가닥마다 뿌리 자리의 색·금속성·거칠기·발광을 텍스처에서 읽어 저장한다. 금속 위에는 짧고 굵고 뻣뻣한 철사가, 천 위에는 긴 털이 난다. 재질이 여러 개인 모델은 텍스처 배열과 정점마다 둔 재질 번호로 처리한다. 구멍(alpha)에는 나지 않는다.
+- **풀** (`applyGrass`, `strand.vert`): 풀잎도 가닥이다. 일부 가닥은 끝을 굵게 하고 다른 색을 칠해 꽃이나 이삭으로 만든다. 잎은 얇아서 빛을 등지면 밝게 비친다.
+- **지형** (`terrain.hpp`): noise를 크기를 바꿔 가며 더한 높이. 높이와 기울기로 흙·바위·모래·눈·물을 정하고, 풀이 자랄 만한 정도를 정점에 함께 저장한다.
 
 ## 한계
 

@@ -20,6 +20,12 @@ struct Root {         // where a strand grows
   uint clump;         // the guide strand of this one
 };
 
+struct Dye {          // color and material of the model below a strand
+  vec4 color;         // w: 0 if there is a hole
+  vec4 surface;       // metallic, roughness
+  vec4 glow;
+};
+
 struct Brush {        // where the mouse touches the fur, written by pick.comp
   vec4 center;        // w: 1 if it does
   vec4 motion;        // since the last frame
@@ -49,8 +55,14 @@ layout(std140, set = 0, binding = 0) uniform FurUbo {
   uvec4 counts;         // strands, triangles, vertices, substeps
   vec4 lay;             // how flat the fur lies, pattern, its size, 1: bare skin has a texture
   vec4 material;        // metallic, transmission, index of refraction, glow
-  vec4 surface;         // thin film, sky, show the sky, 1: use shadeMaterial()
+  vec4 surface;         // thin film, sky, show the sky, 1: use shadeMaterial(), 2: of the model
+  vec4 plant;           // part of the strands with a head, its length, thickness, light through leaves
+  vec4 plantColor;      // of the heads, w: 1: many colors
+  vec4 plantMore;       // patches of other colors, difference between materials
 } ubo;
+
+// Strands of the same material as the model below them
+bool isOwn() { return ubo.surface.w > 1.5; }
 
 const float kBrushComb = 1.0;
 const float kBrushBlow = 2.0;

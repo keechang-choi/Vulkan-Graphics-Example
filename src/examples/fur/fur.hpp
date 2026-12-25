@@ -47,11 +47,23 @@ struct FurStyle {
 // What the strands are made of.
 struct StrandMaterial {
   bool hair = true;  // the light models for hair instead of the values below
+  bool own = false;  // that of the model where the strand grows
   float metallic = 0.f;
   float transmission = 0.f;  // 1: clear like glass
   float refraction = 1.5f;
   float glow = 0.f;
   float thinFilm = 0.f;  // colors of oil on water
+};
+
+// Plants instead of fur
+struct Plant {
+  float heads = 0.f;  // part of the strands with a flower or an ear
+  float headLength = 0.1f;
+  float headThickness = 5.f;  // compared to the strand
+  glm::vec3 headColor{1.f};
+  bool manyColors = false;
+  float translucency = 0.f;  // light that shines through the leaves
+  float patches = 0.f;       // places with another color
 };
 
 struct Options {
@@ -63,10 +75,14 @@ struct Options {
   std::string look;
   std::string material;
   std::string pattern;
+  std::string grass;           // empty or none: fur
   std::string brush = "none";  // moves by itself, for running without a window
   int animation = 1;           // of the fox, -1: none
   FurStyle style;
   StrandMaterial strandMaterial;
+  Plant plant;
+  float vary = 1.f;  // differences between the materials of a model
+  float dye = -1.f;  // texture of the model on other materials, -1: default
   float patternSize = 0.3f;
   float skyIntensity = 1.5f;
   bool showSky = true;
@@ -120,6 +136,9 @@ struct FurUbo {
   glm::vec4 lay{0.f};
   glm::vec4 material{0.f};
   glm::vec4 surface{0.f};
+  glm::vec4 plant{0.f};
+  glm::vec4 plantColor{0.f};
+  glm::vec4 plantMore{0.f};
 };
 
 struct RestVertex {
@@ -138,6 +157,15 @@ struct Root {
   glm::vec2 comb;
   float cut;
   uint32_t clump;
+};
+
+// Of the model, not of the strands
+struct SkinMaterial {
+  glm::vec4 color{1.f};
+  float metallic = 0.f;
+  float roughness = 1.f;
+  float cutoff = 0.f;
+  float pad = 0.f;
 };
 
 struct SkinData {
@@ -165,6 +193,7 @@ public:
 private:
   void applyLook();
   void applyMaterial();
+  void applyGrass();
   void applyPreset();
   bool usesMaterial() const;
 
@@ -195,6 +224,15 @@ private:
   std::vector<Root> roots;
   float animationTime = 0.f;
   bool hasTexture = false;
+  std::vector<SkinMaterial> skinMaterials;
+  std::vector<vk::DescriptorImageInfo> skinTextures;  // 3 of each material
+  std::vector<glm::vec4> vertexColors;
+  // Color and material of the model at the root of each strand
+  std::unique_ptr<vgeu::VgeuBuffer> skinMaterialBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> vertexColorBuffer;
+  std::unique_ptr<vgeu::VgeuBuffer> dyeBuffer;
+  bool dyed = false;
+  vk::PhysicalDeviceVulkan12Features features12;
 
   // Buffers
   std::unique_ptr<vgeu::VgeuBuffer> restVertexBuffer;
@@ -227,6 +265,7 @@ private:
   vk::raii::PipelineLayout compositeLayout = nullptr;
   struct {
     vk::raii::Pipeline skin = nullptr;
+    vk::raii::Pipeline dye = nullptr;
     vk::raii::Pipeline pick = nullptr;
     vk::raii::Pipeline simulate = nullptr;
     vk::raii::Pipeline body = nullptr;

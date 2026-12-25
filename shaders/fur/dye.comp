@@ -1,0 +1,38 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#include "fur.glsl"
+#include "skin.glsl"
+
+// Runs once: every strand gets the color and the material of the place where it
+// grows. Later no shader has to know which texture that was.
+
+layout(std430, set = 0, binding = 2) readonly buffer Indices { uint indices[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Roots { Root roots[]; };
+layout(std430, set = 0, binding = 9) readonly buffer RestVertices { vec4 restVertices[]; };
+layout(std430, set = 0, binding = 16) writeonly buffer Dyes { Dye dyes[]; };
+layout(std430, set = 0, binding = 17) readonly buffer VertexColors { vec4 vertexColors[]; };
+
+layout(local_size_x = 64) in;
+
+vec4 uvOf(uint vertex) { return restVertices[6 * vertex + 5]; }
+
+void main() {
+  uint id = gl_GlobalInvocationID.x;
+  if (id >= dyes.length()) return;
+  Root root = roots[id];
+  uint i0 = indices[3 * root.triangle];
+  uint i1 = indices[3 * root.triangle + 1];
+  uint i2 = indices[3 * root.triangle + 2];
+  float w = 1.0 - root.u - root.v;
+  vec2 uv = w * uvOf(i0).xy + root.u * uvOf(i1).xy + root.v * uvOf(i2).xy;
+  uint material = uint(uvOf(i0).z + 0.5);
+  vec3 vertexColor = w * vertexColors[i0].rgb + root.u * vertexColors[i1].rgb + root.v * vertexColors[i2].rgb;
+
+  vec4 color = skinColor(material, uv, vertexColor);
+  Dye dye;
+  dye.color = vec4(color.rgb, color.a < skinMaterials[material].cutoff ? 0.0 : 1.0);
+  dye.surface = vec4(skinSurface(material, uv), 0.0, 0.0);
+  dye.glow = vec4(skinGlow(material, uv), 0.0);
+  dyes[id] = dye;
+}

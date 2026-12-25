@@ -10,6 +10,8 @@ layout(location = 2) flat in vec3 inNormal;
 layout(location = 3) in vec3 inColor;
 layout(location = 4) in vec2 inAlongAlpha;
 layout(location = 5) in float inAcross;
+layout(location = 6) flat in vec2 inSurface;
+layout(location = 7) flat in vec3 inGlow;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -23,6 +25,20 @@ void main() {
   }
   if (mask == 0) discard;
   gl_SampleMask[0] = mask;
+  strandMetallic = inSurface.x;
+  strandRoughness = inSurface.y;
+  if (isOwn()) {
+    // Metal below: a wire. Anything else: hair of its color.
+    vec3 T = normalize(inTangent);
+    vec3 color = vec3(0.0);
+    if (inSurface.x > 0.02)
+      color += inSurface.x * shadeMaterial(inWorld, T, inNormal, inAcross, inAlongAlpha.y < 1.0,
+                                           inColor, inAlongAlpha.x);
+    if (inSurface.x < 0.98)
+      color += (1.0 - inSurface.x) * shadeHair(inWorld, T, inNormal, inColor, inAlongAlpha.x);
+    outColor = vec4(1.3 * color + inGlow * 4.0 * inAlongAlpha.x, 1.0);
+    return;
+  }
   if (ubo.surface.w > 0.5) {
     outColor = vec4(shadeMaterial(inWorld, normalize(inTangent), inNormal, inAcross,
                                   inAlongAlpha.y < 1.0, inColor, inAlongAlpha.x), 1.0);

@@ -12,6 +12,8 @@ layout(std430, set = 0, binding = 4) buffer Positions { vec4 positions[]; };  //
 layout(std430, set = 0, binding = 5) buffer Previous { vec4 previous[]; };
 layout(std430, set = 0, binding = 6) readonly buffer BrushState { Brush brush; };
 
+layout(std430, set = 0, binding = 16) readonly buffer Dyes { Dye dyes[]; };
+
 layout(local_size_x = 64) in;
 
 // The strand without any forces: straight along direction, plus curls and frizz
@@ -69,6 +71,17 @@ void main() {
   vec3 bitangent = cross(normal, tangent);
 
   float len = max(ubo.strand.x * skinPoint.w * (1.0 - ubo.strand.w * root.random), 1e-4);
+
+  Dye dye = dyes[id];
+  float metal = 0.0;
+  if (isOwn()) {
+    // Short stiff wires on metal, longer hair on rough cloth than on paint
+    metal = dye.surface.x * ubo.plantMore.y;
+    len *= mix(1.0, mix(0.75, 1.15, dye.surface.y) * (1.0 - 0.45 * dye.surface.x), ubo.plantMore.y);
+  }
+  if (dye.color.w < 0.5 || skinPoint.w < 0.02) len = 1e-4;  // a hole, or bare ground
+  // Flowers stand a bit above the leaves.
+  if (fract(root.random * 97.31) < ubo.plant.x) len *= 1.2;
 
   if (ubo.lay.y > 0.5) {
     vec3 rest = w * a.restPosition.xyz + root.u * b.restPosition.xyz + root.v * c.restPosition.xyz;
@@ -151,7 +164,7 @@ void main() {
       x[i] += velocity + force * dt * dt;
 
       // Back to the rest shape, strongly at the skin and softly at the tip
-      float stiffness = ubo.physics.y * (1.0 - 0.85 * s);
+      float stiffness = max(ubo.physics.y, 0.5 * metal) * (1.0 - 0.85 * s);
       stiffness = 1.0 - pow(1.0 - stiffness, dt * 60.0);
       x[i] += (rest[i] + offset - x[i]) * stiffness;
 

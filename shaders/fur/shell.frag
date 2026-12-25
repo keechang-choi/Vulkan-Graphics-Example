@@ -1,7 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
 #include "fur.glsl"
 #include "light.glsl"
+#include "skin.glsl"
 
 // Keeps only the pixels inside of a strand. All layers use the same pattern, so
 // the dots of the layers stack up to strands.
@@ -11,6 +13,8 @@ layout(location = 2) in vec3 inTangent;
 layout(location = 3) in vec3 inRest;
 layout(location = 4) in vec2 inUv;
 layout(location = 5) in float inHeight;
+layout(location = 6) flat in uint inMaterial;
+layout(location = 7) in vec3 inVertexColor;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -30,7 +34,7 @@ void main() {
   float radius = ubo.shell.z * (1.0 - s);  // a cone
   if (distanceToAxis > radius) discard;
 
-  vec3 color = furColor(inUv, s, random.x);
+  vec3 color = furColor(skinColor(inMaterial, inUv, inVertexColor).rgb, s, random.x);
   if (ubo.shell.w < 0.5) {
     outColor = vec4(color, 1.0);  // only the layers, no light
     return;

@@ -5,6 +5,7 @@
 // Draws the model once per layer, each a bit further outside.
 layout(std430, set = 0, binding = 1) readonly buffer Vertices { Vertex vertices[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Indices { uint indices[]; };
+layout(std430, set = 0, binding = 17) readonly buffer VertexColors { vec4 vertexColors[]; };
 
 layout(location = 0) out vec3 outWorld;
 layout(location = 1) out vec3 outNormal;
@@ -12,6 +13,8 @@ layout(location = 2) out vec3 outTangent;
 layout(location = 3) out vec3 outRest;
 layout(location = 4) out vec2 outUv;
 layout(location = 5) out float outHeight;
+layout(location = 6) flat out uint outMaterial;
+layout(location = 7) out vec3 outVertexColor;
 
 void main() {
   Vertex v = vertices[indices[gl_VertexIndex]];
@@ -36,6 +39,8 @@ void main() {
   outNormal = n;
   outRest = v.restPosition.xyz;
   outUv = v.uv.xy;
+  outMaterial = uint(v.uv.z + 0.5);
+  outVertexColor = vertexColors[indices[gl_VertexIndex]].rgb;
   outHeight = h;
   gl_Position = ubo.projection * ubo.view * vec4(outWorld, 1.0);
 }

@@ -1,6 +1,7 @@
 #include "fur.hpp"
 
 #include "surfaces.hpp"
+#include "terrain.hpp"
 #include "vgeu_random.hpp"
 
 // std
@@ -19,6 +20,7 @@ namespace {
 constexpr uint32_t kPoints = 16;    // of a strand, see fur.glsl
 constexpr uint32_t kGuides = 2048;  // strands in the middle of the clumps
 constexpr uint32_t kMaxStrands = 1u << 17;
+constexpr uint32_t kSkinMaterials = 8;  // as in skin.glsl
 constexpr float kTimeStep = 1.f / 120.f;
 constexpr vk::Extent2D kShadowSize{2048, 2048};
 constexpr vk::Format kSceneFormat = vk::Format::eR16G16B16A16Sfloat;
@@ -45,24 +47,33 @@ const std::vector<ModelFile> kModelFiles{
     {"torus", ""},
     {"knot", ""},
     {"cube", ""},
-    {"hills", ""},
     {"seashell", ""},
 };
 const std::vector<std::string> kModels = [] {
   std::vector<std::string> names;
   for (const ModelFile& file : kModelFiles) names.push_back(file.name);
+  for (const std::string& name : terrainNames()) names.push_back(name);
   return names;
 }();
-const std::vector<std::string> kMaterials{"hair",    "iron",  "gold",
-                                          "copper",  "glass", "amber",
-                                          "plastic", "neon",  "oil"};
+const std::vector<std::string> kMaterials{"hair",    "own",    "leaf",  "iron",
+                                          "gold",    "copper", "glass", "amber",
+                                          "plastic", "neon",   "oil"};
 const std::vector<std::string> kPatterns{"all", "top", "stripes", "spots",
                                          "mohawk"};
 const std::vector<std::string> kPresets{
-    "none",         "steel-wool",    "iron-hedgehog", "glass-urchin",
-    "gold-fox",     "copper-curls",  "neon-anemone",  "oil-helmet",
-    "grass-hills",  "mohawk-helmet", "hairy-ship",    "amber-shell",
-    "plastic-brush"};
+    "none",          "steel-wool",    "iron-hedgehog", "glass-urchin",
+    "gold-fox",      "copper-curls",  "neon-anemone",  "oil-helmet",
+    "grass-hills",   "mohawk-helmet", "hairy-ship",    "amber-shell",
+    "plastic-brush", "own-helmet",    "own-ship",      "flower-hills",
+    "wheat-field",   "reed-valley",   "alpine",        "hairy-planet"};
+const std::vector<std::string> kGrasses{"none",   "lawn",  "meadow",   "tall",
+                                        "wheat",  "reeds", "lavender", "dry",
+                                        "frozen", "alien"};
+
+bool isTerrain(const std::string& model) {
+  const auto& names = terrainNames();
+  return std::find(names.begin(), names.end(), model) != names.end();
+}
 const std::vector<std::string> kLooks{"soft", "long",     "curly",
                                       "wet",  "hedgehog", "peach"};
 const std::vector<std::string> kBrushes{"none", "comb", "blow", "trim"};
@@ -152,6 +163,15 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
       ->check(CLI::IsMember(kPresets));
   app.add_option("--material", opts.material, "What the strands are made of")
       ->check(CLI::IsMember(kMaterials));
+  app.add_option("--grass", opts.grass,
+                 "Plants instead of fur, on hills if there is no --model")
+      ->check(CLI::IsMember(kGrasses));
+  app.add_option("--dye", opts.dye,
+                 "How much of the texture colors strands of other materials")
+      ->check(CLI::Range(0.f, 1.f));
+  app.add_option("--vary", opts.vary,
+                 "How much strands differ between the materials of a model")
+      ->check(CLI::Range(0.f, 1.f));
   app.add_option("--pattern", opts.pattern, "Where they grow")
       ->check(CLI::IsMember(kPatterns));
   app.add_option("--look", opts.look, "Preset of the fur parameters")
@@ -190,6 +210,14 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
     applyLook();
     applyMaterial();
   }
+  if (!given.grass.empty()) {
+    opts.grass = given.grass;
+    if (given.model.empty() && given.modelFile.empty() &&
+        opts.grass != "none" && !isTerrain(opts.model))
+      opts.model = "hills";
+    applyGrass();
+  }
+  if (given.dye >= 0.f) opts.textureAmount = given.dye;
   if (!given.pattern.empty()) opts.pattern = given.pattern;
   if (given.strandCount > 0) opts.style.strandCount = given.strandCount;
 }
@@ -203,6 +231,8 @@ void VgeExample::applyMaterial() {
   StrandMaterial& m = opts.strandMaterial;
   const std::string& name = opts.material;
   m = StrandMaterial{};
+  opts.plant = Plant{};
+  opts.grass = "none";
   const Options defaults;
   opts.rootColor = defaults.rootColor;
   opts.tipColor = defaults.tipColor;
@@ -210,6 +240,13 @@ void VgeExample::applyMaterial() {
   opts.randomColor = 0.5f;
   opts.roughness = defaults.roughness;
   if (name == "hair") return;
+  if (name == "own") {
+    m.hair = false;
+    m.own = true;
+    opts.roughness = 0.4f;
+    opts.randomColor = 0.35f;
+    return;
+  }
 
   m.hair = false;
   opts.textureAmount = 0.f;
@@ -256,6 +293,12 @@ void VgeExample::applyMaterial() {
     style.stiffness = std::max(style.stiffness, 0.3f);
     opts.roughness = 0.25f;
     color({0.02f, 0.12f, 0.45f}, {0.05f, 0.45f, 0.85f});
+  } else if (name == "leaf") {
+    style.stiffness = std::max(style.stiffness, 0.2f);
+    opts.roughness = 0.5f;
+    opts.plant.translucency = 0.6f;
+    opts.randomColor = 0.6f;
+    color({0.02f, 0.055f, 0.008f}, {0.16f, 0.30f, 0.045f});
   } else if (name == "neon") {
     m.glow = 5.f;
     thick(0.0035f, 25000);
@@ -281,6 +324,12 @@ void VgeExample::applyPreset() {
     opts.pattern = pattern;
     applyLook();
     applyMaterial();
+  };
+  const auto grow = [&](const char* model, const char* grass) {
+    opts.model = model;
+    opts.pattern = "all";
+    opts.grass = grass;
+    applyGrass();
   };
   use("fox", "soft", "hair");
   if (name == "steel-wool") {
@@ -320,17 +369,7 @@ void VgeExample::applyPreset() {
   } else if (name == "oil-helmet") {
     use("helmet", "soft", "oil");
   } else if (name == "grass-hills") {
-    use("hills", "soft", "plastic", "top");
-    style.length = 0.3f;
-    style.radius = 0.0045f;
-    style.strandCount = 70000;
-    style.lay = 0.f;
-    style.taper = 1.f;
-    style.gravity = 3.f;
-    opts.rootColor = {0.03f, 0.08f, 0.01f};
-    opts.tipColor = {0.25f, 0.45f, 0.06f};
-    opts.randomColor = 0.8f;
-    opts.roughness = 0.5f;
+    grow("hills", "tall");
   } else if (name == "mohawk-helmet") {
     use("helmet", "long", "hair", "mohawk");
     style.length = 0.6f;
@@ -356,6 +395,122 @@ void VgeExample::applyPreset() {
     style.length = 0.35f;
     style.lay = 0.f;
     style.strandCount = 30000;
+  } else if (name == "own-helmet") {
+    use("helmet", "soft", "own");
+    style.length = 0.14f;
+  } else if (name == "own-ship") {
+    use("ship", "soft", "own");
+    style.length = 0.07f;
+    style.radius = 0.0013f;
+    style.strandCount = 130000;
+  } else if (name == "flower-hills") {
+    grow("hills", "meadow");
+  } else if (name == "wheat-field") {
+    grow("terraces", "wheat");
+  } else if (name == "reed-valley") {
+    grow("valley", "reeds");
+  } else if (name == "alpine") {
+    grow("mountain", "meadow");
+    style.length = 0.09f;
+  } else if (name == "hairy-planet") {
+    grow("planet", "alien");
+  }
+}
+
+// Blades of grass are strands too: stiff at the root, upright, a point at the
+// tip. Some of them carry a flower or an ear.
+void VgeExample::applyGrass() {
+  const std::string name = opts.grass;
+  if (name.empty() || name == "none") {
+    applyLook();
+    applyMaterial();
+    return;
+  }
+  opts.look = "soft";
+  opts.material = "leaf";
+  applyLook();
+  applyMaterial();
+  opts.grass = name;
+  FurStyle& style = opts.style;
+  Plant& plant = opts.plant;
+  style.length = 0.13f;
+  style.radius = 0.0022f;
+  style.taper = 1.f;
+  style.randomLength = 0.5f;
+  style.lay = 0.f;
+  style.clump = 0.15f;
+  style.curlRadius = 0.f;
+  style.frizz = 0.06f;
+  style.gravity = 2.5f;
+  style.stiffness = 0.2f;
+  style.strandCount = 130000;
+  plant.patches = 0.8f;
+  const auto color = [&](glm::vec3 root, glm::vec3 tip) {
+    opts.rootColor = root;
+    opts.tipColor = tip;
+  };
+  const auto heads = [&](float part, float length, float thickness,
+                         glm::vec3 headColor) {
+    plant.heads = part;
+    plant.headLength = length;
+    plant.headThickness = thickness;
+    plant.headColor = headColor;
+  };
+  if (name == "lawn") {
+    style.length = 0.045f;
+    style.radius = 0.0016f;
+    style.randomLength = 0.15f;
+    style.stiffness = 0.5f;
+    plant.patches = 0.35f;
+    color({0.02f, 0.06f, 0.008f}, {0.09f, 0.25f, 0.035f});
+  } else if (name == "meadow") {
+    heads(0.035f, 0.14f, 5.5f, {1.f, 1.f, 1.f});
+    plant.manyColors = true;
+  } else if (name == "tall") {
+    style.length = 0.26f;
+    style.radius = 0.0035f;
+    style.strandCount = 90000;
+    style.gravity = 3.f;
+  } else if (name == "wheat") {
+    style.length = 0.17f;
+    style.radius = 0.0016f;
+    style.randomLength = 0.15f;
+    style.gravity = 1.5f;
+    color({0.14f, 0.10f, 0.03f}, {0.55f, 0.37f, 0.11f});
+    heads(0.55f, 0.27f, 3.2f, {0.62f, 0.38f, 0.10f});
+    plant.patches = 0.4f;
+  } else if (name == "reeds") {
+    style.length = 0.24f;
+    style.radius = 0.0028f;
+    style.strandCount = 70000;
+    style.stiffness = 0.35f;
+    color({0.05f, 0.08f, 0.02f}, {0.34f, 0.40f, 0.12f});
+    heads(0.06f, 0.2f, 3.2f, {0.22f, 0.10f, 0.045f});
+  } else if (name == "lavender") {
+    style.length = 0.12f;
+    style.radius = 0.0014f;
+    style.randomLength = 0.25f;
+    style.clump = 0.45f;
+    color({0.05f, 0.09f, 0.03f}, {0.24f, 0.34f, 0.16f});
+    heads(0.45f, 0.35f, 3.6f, {0.36f, 0.20f, 0.78f});
+    plant.patches = 0.3f;
+  } else if (name == "dry") {
+    style.gravity = 4.f;
+    style.frizz = 0.12f;
+    color({0.18f, 0.11f, 0.04f}, {0.62f, 0.46f, 0.22f});
+  } else if (name == "frozen") {
+    style.stiffness = 0.7f;
+    style.gravity = 0.5f;
+    opts.roughness = 0.2f;
+    color({0.08f, 0.14f, 0.12f}, {0.80f, 0.90f, 0.98f});
+    plant.patches = 0.3f;
+  } else if (name == "alien") {
+    style.length = 0.2f;
+    style.curlRadius = 0.01f;
+    style.curlTurns = 1.5f;
+    color({0.10f, 0.01f, 0.16f}, {0.65f, 0.10f, 0.55f});
+    heads(0.03f, 0.1f, 6.f, {0.1f, 0.95f, 0.75f});
+    opts.strandMaterial.glow = 0.4f;
   }
 }
 
@@ -368,6 +523,10 @@ void VgeExample::initVulkan() {
   if (opts.model == "fox" && opts.modelFile.empty())
     camera.setViewTarget(glm::vec3{0.35f, -1.95f, -4.0f},
                          glm::vec3{0.05f, -0.95f, 0.f});
+  else if (isTerrain(opts.model) && opts.model != "planet" &&
+           opts.modelFile.empty())
+    camera.setViewTarget(glm::vec3{0.6f, -1.9f, -3.6f},
+                         glm::vec3{0.f, -0.42f, 0.f});
   else
     camera.setViewTarget(glm::vec3{0.f, -2.f, -4.2f},
                          glm::vec3{0.f, -1.25f, 0.f});
@@ -381,6 +540,10 @@ void VgeExample::getEnabledFeatures() {
   // for the textures of the model
   enabledFeatures.samplerAnisotropy =
       physicalDevice.getFeatures().samplerAnisotropy;
+  // Neighboring strands grow on parts with different textures.
+  features12.descriptorIndexing = false;
+  features12.shaderSampledImageArrayNonUniformIndexing = true;
+  deviceCreatepNextChain = &features12;
 }
 
 void VgeExample::prepare() {
@@ -410,7 +573,9 @@ void VgeExample::prepare() {
 
 void VgeExample::loadModel() {
   const bool fox = opts.model == "fox" && opts.modelFile.empty();
-  const ModelFile& file = kModelFiles[indexOf(kModels, opts.model)];
+  const bool land = opts.modelFile.empty() && isTerrain(opts.model);
+  const ModelFile file = land ? ModelFile{opts.model, ""}
+                              : kModelFiles[indexOf(kModels, opts.model)];
   const bool computed = opts.modelFile.empty() && file.path.empty();
   // A computed surface needs the texture of some file, an empty one.
   const std::string path =
@@ -425,7 +590,8 @@ void VgeExample::loadModel() {
   std::vector<vgeu::glTF::Vertex> vertices;
   model->loadFromFile(path, flags, 1.f, &vertices, &indices);
   if (computed) {
-    const Surface surface = createSurface(opts.model);
+    const Surface surface =
+        land ? createTerrain(opts.model) : createSurface(opts.model);
     vertices.clear();
     indices = surface.indices;
     for (const SurfacePoint& point : surface.points) {
@@ -433,6 +599,7 @@ void VgeExample::loadModel() {
       vertex.pos = glm::vec4(point.position, 1.f);
       vertex.normal = glm::vec4(point.normal, 0.f);
       vertex.uv = point.uv;
+      vertex.color = glm::vec4(point.color, point.growth);
       vertices.push_back(vertex);
     }
   } else if (opts.modelFile.empty() && file.lies) {
@@ -442,10 +609,43 @@ void VgeExample::loadModel() {
           glm::vec4(vertex.normal.y, -vertex.normal.z, -vertex.normal.x, 0.f);
     }
   }
-  // There is one texture for all strands. With several materials it would be
-  // the wrong one for most of them.
-  hasTexture = !computed && model->getMaterials().size() <= 2 &&
-               (opts.model != "sphere" || !opts.modelFile.empty());
+  hasTexture = land || (!computed &&
+                        (opts.model != "sphere" || !opts.modelFile.empty()));
+  // Every vertex remembers which material it belongs to.
+  std::vector<uint32_t> materialOf(vertices.size(), 0);
+  const auto& materials = model->getMaterials();
+  // Without a texture: white
+  const vk::DescriptorImageInfo white =
+      materials.back().occlusionTexture->descriptorInfo;
+  for (size_t i = 0; i < std::min<size_t>(materials.size(), kSkinMaterials);
+       i++) {
+    const auto& source = materials[i];
+    SkinMaterial material;
+    if (computed) {
+      material.color = glm::vec4(land ? glm::vec3{1.f} : glm::vec3{0.8f}, 1.f);
+    } else {
+      material.color = source.baseColorFactor;
+      material.metallic = source.metallicFactor;
+      material.roughness = source.roughnessFactor;
+      if (source.alphaMode !=
+          vgeu::glTF::Material::AlphaMode::kALPHAMODE_OPAQUE)
+        material.cutoff = 0.5f;
+    }
+    skinMaterials.push_back(material);
+    const bool textured = !computed && source.baseColorTexture;
+    skinTextures.push_back(textured ? source.baseColorTexture->descriptorInfo
+                                    : white);
+    skinTextures.push_back(source.metallicRoughnessTexture->descriptorInfo);
+    skinTextures.push_back(source.emissiveTexture->descriptorInfo);
+  }
+  skinTextures.resize(3 * kSkinMaterials, white);
+  if (!computed) {
+    for (const auto& range : model->getMaterialRanges())
+      for (uint32_t i = 0; i < range.indexCount; i++)
+        materialOf[indices[range.firstIndex + i]] =
+            std::min(range.material, kSkinMaterials - 1);
+  }
+  for (const auto& vertex : vertices) vertexColors.push_back(vertex.color);
 
   // Every model gets the same size. In the files up is +y, here it is -y.
   glm::vec3 low{std::numeric_limits<float>::max()}, high{-low};
@@ -457,7 +657,7 @@ void VgeExample::loadModel() {
   const float width = std::max(high.x - low.x, high.z - low.z);
   const float scale =
       2.f / (fox ? high.y - low.y : std::max(high.y - low.y, 0.7f * width));
-  const float bottom = fox ? 0.f : -0.25f;
+  const float bottom = fox || (land && opts.model != "planet") ? 0.f : -0.25f;
   modelMatrix = glm::translate(glm::mat4{1.f}, glm::vec3{0.f, bottom, 0.f});
   modelMatrix = glm::rotate(
       modelMatrix, glm::radians(opts.modelFile.empty() ? file.angle : 0.f),
@@ -488,14 +688,16 @@ void VgeExample::loadModel() {
   }
 
   restVertices.reserve(vertices.size());
+  float landGrowth = 1.f;
   for (const auto& vertex : vertices) {
     const glm::vec3 p = vertex.pos;
+    if (land) landGrowth = vertex.color.w;
     const glm::vec3 n =
         glm::normalize(smoothNormals.at(keyOf(vertex.pos)) + 1e-12f);
     // Along the body to the tail and down, or just down
     glm::vec3 flow =
         fox ? glm::vec3{0.f, -0.35f, -1.f} : glm::vec3{0.f, -1.f, 0.f};
-    float length = 1.f;
+    float length = land ? landGrowth : 1.f;
     if (fox) {
       // Short at the nose and the ears, and on the legs. Long on the tail.
       const float face =
@@ -513,7 +715,8 @@ void VgeExample::loadModel() {
     rest.flow = glm::vec4(flow, 0.f);
     rest.joints = vertex.joint0;
     rest.weights = vertex.weight0;
-    rest.uv = glm::vec4(vertex.uv, 0.f, 0.f);
+    rest.uv = glm::vec4(
+        vertex.uv, static_cast<float>(materialOf[restVertices.size()]), 0.f);
     restVertices.push_back(rest);
   }
 }
@@ -530,8 +733,13 @@ void VgeExample::growRoots() {
   };
   for (size_t t = 0; t < triangleCount; t++) {
     const glm::vec3 a = position(3 * t);
-    total += 0.5f * glm::length(glm::cross(position(3 * t + 1) - a,
-                                           position(3 * t + 2) - a));
+    const float area = 0.5f * glm::length(glm::cross(position(3 * t + 1) - a,
+                                                     position(3 * t + 2) - a));
+    // No strands for bare ground
+    bool grows = false;
+    for (size_t k = 0; k < 3; k++)
+      grows |= restVertices[indices[3 * t + k]].normal.w > 0.02f;
+    total += grows ? area : 0.f;
     areaSum[t] = total;
   }
 
@@ -606,6 +814,10 @@ void VgeExample::createBuffers() {
   restVertexBuffer = upload(restVertices);
   indexBuffer = upload(indices);
   rootBuffer = upload(roots);
+  skinMaterialBuffer = upload(skinMaterials);
+  vertexColorBuffer = upload(vertexColors);
+  dyeBuffer = vgeu::createDeviceBuffer(
+      allocator, vk::DeviceSize{kMaxStrands} * 3 * sizeof(glm::vec4), storage);
   constexpr vk::DeviceSize kVertexSize = 5 * sizeof(glm::vec4);
   vertexBuffer = vgeu::createDeviceBuffer(
       allocator, restVertices.size() * kVertexSize, storage);
@@ -753,21 +965,25 @@ void VgeExample::createDescriptors() {
   // The numbers of the bindings in the shaders
   descriptors = std::make_unique<vgeu::DescriptorTable>(
       device,
-      std::vector<vgeu::Binding>{{Type::eUniformBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eCombinedImageSampler, all},
-                                 {Type::eCombinedImageSampler, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eStorageBuffer, all},
-                                 {Type::eCombinedImageSampler, all},
-                                 {Type::eCombinedImageSampler, all},
-                                 {Type::eCombinedImageSampler, all},
-                                 {Type::eCombinedImageSampler, all}},
+      std::vector<vgeu::Binding>{
+          {Type::eUniformBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eCombinedImageSampler, all, 3 * kSkinMaterials},
+          {Type::eCombinedImageSampler, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eCombinedImageSampler, all},
+          {Type::eCombinedImageSampler, all},
+          {Type::eCombinedImageSampler, all},
+          {Type::eCombinedImageSampler, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all},
+          {Type::eStorageBuffer, all}},
       MAX_CONCURRENT_FRAMES);
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     descriptors->write(i, 0, uniformBuffers[i]->descriptorInfo());
@@ -779,8 +995,11 @@ void VgeExample::createDescriptors() {
   descriptors->writeAll(4, positionBuffer->descriptorInfo());
   descriptors->writeAll(5, previousBuffer->descriptorInfo());
   descriptors->writeAll(6, brushBuffer->descriptorInfo());
-  descriptors->writeAll(
-      7, model->getMaterials().front().baseColorTexture->descriptorInfo);
+  for (uint32_t i = 0; i < skinTextures.size(); i++)
+    descriptors->writeAll(7, skinTextures[i], i);
+  descriptors->writeAll(15, skinMaterialBuffer->descriptorInfo());
+  descriptors->writeAll(16, dyeBuffer->descriptorInfo());
+  descriptors->writeAll(17, vertexColorBuffer->descriptorInfo());
   descriptors->writeAll(
       8, shadowMap->descriptorImageInfo(
              *shadowSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
@@ -818,6 +1037,7 @@ void VgeExample::createPipelines() {
                                        *pipelineLayout);
   };
   pipelines.skin = compute("skin.comp.spv");
+  pipelines.dye = compute("dye.comp.spv");
   pipelines.pick = compute("pick.comp.spv");
   pipelines.simulate = compute("strand_sim.comp.spv");
 
@@ -939,20 +1159,31 @@ void VgeExample::updateUniforms() {
                           styled && opts.fadeThin ? 1.f : 0.f);
   ubo.shell = glm::vec4(opts.shellCount, opts.shellDensity, opts.shellThickness,
                         step == Step::kShells ? 0.f : 1.f);
-  ubo.lay = glm::vec4(
-      step == Step::kShells ? 0.f : style.lay,
-      step >= Step::kMaterial ? indexOf(kPatterns, opts.pattern) : 0,
-      opts.patternSize,
-      hasTexture && step >= Step::kMaterial && opts.pattern != "all" ? 1.f
-                                                                     : 0.f);
+  ubo.lay =
+      glm::vec4(step == Step::kShells ? 0.f : style.lay,
+                step >= Step::kMaterial ? indexOf(kPatterns, opts.pattern) : 0,
+                opts.patternSize,
+                hasTexture && step >= Step::kMaterial &&
+                        (opts.pattern != "all" || isTerrain(opts.model))
+                    ? 1.f
+                    : 0.f);
   const StrandMaterial& m = opts.strandMaterial;
   const bool material = usesMaterial();
   ubo.material =
       material ? glm::vec4(m.metallic, m.transmission, m.refraction, m.glow)
                : glm::vec4(0.f);
-  ubo.surface =
-      glm::vec4(m.thinFilm, opts.skyIntensity,
-                material && opts.showSky ? 1.f : 0.f, material ? 1.f : 0.f);
+  ubo.surface = glm::vec4(m.thinFilm, opts.skyIntensity,
+                          material && opts.showSky ? 1.f : 0.f,
+                          material ? (m.own ? 2.f : 1.f) : 0.f);
+  const Plant& plant = opts.plant;
+  if (material) {
+    ubo.plant = glm::vec4(plant.heads, plant.headLength, plant.headThickness,
+                          plant.translucency);
+    ubo.plantColor = glm::vec4(plant.headColor, plant.manyColors ? 1.f : 0.f);
+    ubo.plantMore = glm::vec4(plant.patches, opts.vary, 0.f, 0.f);
+  } else {
+    ubo.plant = ubo.plantColor = ubo.plantMore = glm::vec4(0.f);
+  }
 
   const glm::vec2 ndc = 2.f * brushPosition / glm::vec2(width, height) - 1.f;
   const glm::vec3 direction = glm::mat3(camera.getInverseView()) *
@@ -1107,6 +1338,8 @@ void VgeExample::recordSimulation(const vk::raii::CommandBuffer& cmd) {
   vgeu::memoryBarrier(cmd, drawing | compute, write, compute, read | write);
   flag(0);
   dispatch(pipelines.skin, restVertices.size());
+  if (!dyed) dispatch(pipelines.dye, kMaxStrands);
+  dyed = true;
   if (drawsStrands()) {
     dispatch(pipelines.pick, indices.size() / 3);
     flag(1);
@@ -1210,6 +1443,10 @@ void VgeExample::onUpdateUIOverlay() {
       applyMaterial();
       resetStrands = true;
     }
+    if (combo("grass", kGrasses, opts.grass)) {
+      applyGrass();
+      resetStrands = true;
+    }
     if (combo("grows", kPatterns, opts.pattern)) resetStrands = true;
     if (opts.pattern != "all" &&
         ImGui::SliderFloat("pattern size", &opts.patternSize, 0.05f, 1.5f))
@@ -1248,6 +1485,21 @@ void VgeExample::onUpdateUIOverlay() {
   if (usesMaterial() &&
       ImGui::CollapsingHeader("material", ImGuiTreeNodeFlags_DefaultOpen)) {
     StrandMaterial& m = opts.strandMaterial;
+    if (m.own) {
+      ImGui::TextUnformatted("color, metal and roughness of the model");
+      ImGui::SliderFloat("differences", &opts.vary, 0.f, 1.f);
+    }
+    Plant& plant = opts.plant;
+    if (plant.translucency > 0.f) {
+      ImGui::SliderFloat("light through leaves", &plant.translucency, 0.01f,
+                         1.f);
+      ImGui::SliderFloat("patches", &plant.patches, 0.f, 1.f);
+      ImGui::SliderFloat("flowers, ears", &plant.heads, 0.f, 1.f);
+      ImGui::SliderFloat("their length", &plant.headLength, 0.05f, 0.6f);
+      ImGui::SliderFloat("their size", &plant.headThickness, 1.f, 12.f);
+      ImGui::ColorEdit3("their color", &plant.headColor.x);
+      ImGui::Checkbox("many colors", &plant.manyColors);
+    }
     ImGui::SliderFloat("metal", &m.metallic, 0.f, 1.f);
     ImGui::SliderFloat("clear", &m.transmission, 0.f, 1.f);
     ImGui::SliderFloat("refraction", &m.refraction, 1.01f, 2.5f);

@@ -468,6 +468,19 @@ Material& Model::addMaterial() {
   return material;
 }
 
+std::vector<Model::MaterialRange> Model::getMaterialRanges() const {
+  std::vector<MaterialRange> ranges;
+  for (const Node* node : linearNodes) {
+    if (!node->mesh) continue;
+    for (const auto& primitive : node->mesh->primitives) {
+      ranges.push_back(
+          {primitive.firstIndex, primitive.indexCount,
+           static_cast<uint32_t>(&primitive.material - materials.data())});
+    }
+  }
+  return ranges;
+}
+
 void Model::loadMaterials(const tinygltf::Model& gltfModel) {
   for (const tinygltf::Material& mat : gltfModel.materials) {
     Material& material = addMaterial();

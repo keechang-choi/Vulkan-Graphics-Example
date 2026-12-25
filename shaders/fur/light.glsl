@@ -1,12 +1,11 @@
 // Light on hair and on the ground. Include after fur.glsl.
 
-layout(set = 0, binding = 7) uniform sampler2D modelTexture;
 layout(set = 0, binding = 8) uniform sampler2D shadowMap;
 
 const float PI = 3.14159265;
 
-vec3 furColor(vec2 uv, float s, float random) {
-  vec3 texel = pow(textureLod(modelTexture, uv, 0.0).rgb, vec3(2.2));
+// texel: color of the model below
+vec3 furColor(vec3 texel, float s, float random) {
   vec3 color = mix(ubo.rootColor.rgb, ubo.tipColor.rgb, s);
   color = mix(color, texel * mix(0.55, 1.15, s), ubo.rootColor.w);
   // Strands differ, or the fur looks like plastic.

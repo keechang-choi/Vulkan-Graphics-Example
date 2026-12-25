@@ -17,6 +17,8 @@ struct SurfacePoint {
   glm::vec3 position;
   glm::vec3 normal;
   glm::vec2 uv;
+  glm::vec3 color{1.f};
+  float growth = 1.f;  // 0: nothing grows here
 };
 
 // Models without a file: u and v from 0 to 1 give a point in space. +y is up.
@@ -87,13 +89,6 @@ inline Surface createSurface(const std::string& name) {
         });
       }
     }
-  } else if (name == "hills") {
-    surface.add(96, 96, [](float u, float v) {
-      const float x = 2.f * u - 1.f, z = 2.f * v - 1.f;
-      const float y = 0.16f * std::sin(5.f * x) * std::cos(4.f * z) +
-                      0.10f * std::sin(9.f * z + 2.f * x);
-      return vec3{x, y, z};
-    });
   } else if (name == "seashell") {
     surface.add(384, 32, [=](float u, float v) {
       const float grow = std::exp(2.6f * (std::clamp(u, 0.f, 1.f) - 1.f));
