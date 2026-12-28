@@ -2,7 +2,7 @@
 layout(set = 0, binding = 0) uniform Frame {
   mat4 view;          // from the camera to the world
   mat4 previousView;
-  vec4 lens;          // tangents of half the angle of view, 1: whole sky
+  vec4 lens;          // half the size of the picture (see kBend), 1: whole sky
   vec4 previousLens;  // w: pixels of the weather map
   vec4 size;          // of the window, of the picture of the clouds
   vec4 sun;           // direction, w: real elevation without refraction
@@ -20,24 +20,35 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 shear;         // axis of fibers and waves, wind shear, time of the clouds (s)
   vec4 lateLow;       // the weather some time ago: heaps, sheet, towers, rain
   vec4 lateHigh;      // middle, its heaps, fibers, height of heaps
-  vec4 mainLayer;     // how much low, middle and high clouds stand out,
-                      //   w: angle that the weather comes from
+  vec4 mainLayer;     // how much low, middle and high clouds stand out
   vec4 steps;         // most steps, frame number, pixels per pixel, 1: no history
   vec4 gusts[6];      // wind of the mouse: middle, way. In units of the height
                       //   over the viewer, so that it fits to all layers
   vec4 gustCount;     // x: how many
+  vec4 waves;         // streets, waves of the middle clouds, of the sheet, pouches
+  vec4 rare;          // virga, lenses, nets, fog in the valleys
+  vec4 hole;          // in the middle clouds: place in moving air, radius, amount
+  vec4 plane;         // place of an airplane, its direction
+  vec4 trail;         // height, 0: none to 1, length, seconds
+  vec4 flash;         // lightning: direction, elevation, brightness, its shape
+  vec4 pick;          // direction to tell the name of, number of the question
 } frame;
 
 const float PI = 3.14159265358979;
 const float kEye = 0.3;  // height of the viewer: a hill
 
 // How much higher than the lowest ones clouds of the same layer can be, km
-const float kLowSpread = 1.1;
-const float kMidSpread = 1.9;
-const float kHighSpread = 3.0;
+const float kLowSpread = 1.9;
+const float kMidSpread = 3.0;
+const float kHighSpread = 4.4;
 
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 float saturate(float x) { return clamp(x, 0.0, 1.0); }
+
+// A flat picture (1.0) of a wide view draws out everything at its corners, and
+// clouds there look like a photo of something fast. This is a part of the way to
+// a picture that keeps all shapes (0.5): tan(kBend * angle) / kBend from the middle.
+const float kBend = 0.9;
 
 // Direction of a place in the window, 0 to 1. w: 0 outside of the round picture
 vec4 directionOf(vec2 uv, mat4 view, vec4 lens) {
@@ -51,7 +62,10 @@ vec4 directionOf(vec2 uv, mat4 view, vec4 lens) {
     vec3 dome = vec3(-d.y * sin(angle), cos(angle), d.x * sin(angle));
     return vec4(dome, r < 1.0 ? 1.0 : 0.0);
   }
-  return vec4(normalize(mat3(view) * vec3(p * lens.xy, 1.0)), 1.0);
+  p *= lens.xy;
+  float r = length(p), angle = atan(kBend * r) / kBend;
+  vec2 side = r > 1e-6 ? p / r * sin(angle) : vec2(0.0);
+  return vec4(normalize(mat3(view) * vec3(side, cos(angle))), 1.0);
 }
 
 // The other way round. z: 0 if it is behind the viewer
@@ -62,8 +76,10 @@ vec3 placeOf(vec3 d, mat4 view, vec4 lens) {
     return vec3(flat2 * r / lens.xy * 0.5 + 0.5, 1.0);
   }
   vec3 c = transpose(mat3(view)) * d;
-  if (c.z < 1e-4) return vec3(0.0);
-  return vec3(c.xy / c.z / lens.xy * 0.5 + 0.5, 1.0);
+  float angle = acos(clamp(c.z, -1.0, 1.0)), l = length(c.xy);
+  if (angle > 1.9) return vec3(0.0);
+  vec2 p = l > 1e-7 ? c.xy / l * tan(kBend * angle) / kBend : vec2(0.0);
+  return vec3(p / lens.xy * 0.5 + 0.5, 1.0);
 }
 
 // How far the wind of the mouse has pushed the air at a height, in km.

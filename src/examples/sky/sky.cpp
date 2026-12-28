@@ -1,5 +1,7 @@
 #include "sky.hpp"
 
+#include "korean_font.hpp"
+
 // std
 #include <algorithm>
 #include <cassert>
@@ -17,6 +19,10 @@ constexpr vk::Extent2D kTransmittanceSize{256, 64}, kManySize{32, 32},
     kSkyViewSize{256, 192}, kAmbientSize{2, 1};
 constexpr float kDegree = glm::radians(1.f);
 constexpr float kHurry = 8.f;
+// As in frame.glsl: distance from the middle of the picture for an angle
+constexpr float kBend = 0.9f;
+float distanceOf(float angle) { return std::tan(kBend * angle) / kBend; }
+float angleOf(float distance) { return std::atan(kBend * distance) / kBend; }
 
 glm::vec2 windTowards(float from) {
   // x: north, y: west. Wind from the west goes to the east.
@@ -72,13 +78,20 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--blow", opts.blow,
                  "A stroke of wind at the start: from x y to x y, 0 to 1")
       ->expected(4);
+  app.add_option("--pick", opts.pick,
+                 "Print the names of what is at a place: x y, 0 to 1")
+      ->expected(2);
+  app.add_option("--show", opts.show,
+                 "Rare guests that are in the sky at the start")
+      ->check(CLI::IsMember({"plane", "hole", "lightning"}));
   app.add_flag("--dome", opts.dome, "The whole sky in a circle, north on top");
+  app.add_option("--follow", opts.follow,
+                 "The view follows the sun, and the moon at night. Default "
+                 "unless --yaw or --pitch is given");
   app.add_option("--yaw", opts.yaw,
                  "Direction of the view: 0 west, 90 north, 180 east");
-  app.add_option("--pitch", opts.pitch,
-                 "Degrees above the horizon, at least so many that there is "
-                 "mostly sky")
-      ->check(CLI::Range(0.f, 85.f));
+  app.add_option("--pitch", opts.pitch, "Degrees above the horizon")
+      ->check(CLI::Range(-85.f, 85.f));
   app.add_option("--fov", opts.fov, "Vertical angle of view in degrees")
       ->check(CLI::Range(10.f, 130.f));
   app.add_option("--turn", opts.turn, "The view turns, degrees per second");
@@ -109,6 +122,10 @@ void VgeExample::prepare() {
     phaseBuffers.push_back(vgeu::createMappedBuffer(
         allocator, 3 * optics::kAngles * sizeof(glm::vec4),
         vk::BufferUsageFlagBits::eStorageBuffer));
+    answerBuffers.push_back(vgeu::createMappedBuffer(
+        allocator, sizeof(Answer), vk::BufferUsageFlagBits::eStorageBuffer));
+    const Answer none;
+    std::memcpy(answerBuffers.back()->getMappedData(), &none, sizeof(none));
   }
   phases[1] = optics::crystals();
   phases[2] = optics::rain();
@@ -237,29 +254,36 @@ void VgeExample::createNoise() {
 void VgeExample::createPasses() {
   using Type = vk::DescriptorType;
   const auto fragment = vk::ShaderStageFlagBits::eFragment;
+  const auto compute = vk::ShaderStageFlagBits::eCompute;
   onePass = vgeu::createOffscreenPass(device, {{kFormat}});
   twoPass = vgeu::createOffscreenPass(device, {{kFormat}, {kFormat}});
 
   frameTable = std::make_unique<vgeu::DescriptorTable>(
       device,
-      std::vector<vgeu::Binding>{{Type::eUniformBuffer, fragment},
-                                 {Type::eStorageBuffer, fragment}},
+      std::vector<vgeu::Binding>{{Type::eUniformBuffer, fragment | compute},
+                                 {Type::eStorageBuffer, fragment | compute}},
+      MAX_CONCURRENT_FRAMES);
+  answerTable = std::make_unique<vgeu::DescriptorTable>(
+      device, std::vector<vgeu::Binding>{{Type::eStorageBuffer, compute}},
       MAX_CONCURRENT_FRAMES);
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     frameTable->write(i, 0, uniformBuffers[i]->descriptorInfo());
     frameTable->write(i, 1, phaseBuffers[i]->descriptorInfo());
+    answerTable->write(i, 0, answerBuffers[i]->descriptorInfo());
   }
-  const auto images = [&](uint32_t count, uint32_t sets = 1) {
+  const auto images = [&](uint32_t count, uint32_t sets = 1,
+                          vk::ShaderStageFlags stages =
+                              vk::ShaderStageFlagBits::eFragment) {
     return std::make_unique<vgeu::DescriptorTable>(
         device,
         std::vector<vgeu::Binding>(count,
-                                   {Type::eCombinedImageSampler, fragment}),
+                                   {Type::eCombinedImageSampler, stages}),
         sets);
   };
   oneImage = images(1);
   skyImages = images(2);
   ambientImages = images(2);
-  cloudImages = images(7);
+  cloudImages = images(7, 1, fragment | compute);
   temporalImages = images(3, 2);
   composeImages = images(9, 2);
   layouts.none = vgeu::createPipelineLayout(device, {frameTable->layout()});
@@ -272,6 +296,9 @@ void VgeExample::createPasses() {
   layouts.clouds = layout(cloudImages);
   layouts.temporal = layout(temporalImages);
   layouts.compose = layout(composeImages);
+  layouts.pick = vgeu::createPipelineLayout(
+      device,
+      {frameTable->layout(), cloudImages->layout(), answerTable->layout()});
 }
 
 void VgeExample::createTargets() {
@@ -375,6 +402,9 @@ void VgeExample::createPipelines() {
   pipelines.clouds = create("clouds.frag.spv", layouts.clouds, twoPass, 2);
   pipelines.temporal = create("temporal.frag.spv", layouts.temporal, onePass);
   pipelines.compose = create("compose.frag.spv", layouts.compose, renderPass);
+  pipelines.pick = vgeu::createComputePipeline(
+      device, pipelineCache, getShadersPath() + "/sky/pick.comp.spv",
+      *layouts.pick);
 }
 
 // ---------------------------------------------------------------------------
@@ -384,15 +414,20 @@ void VgeExample::updateView() {
   glm::vec3& rotation = viewerTransform.rotation;
   // Here, because the render loop starts with the pose of the camera.
   if (drawn == 0) {
-    rotation = glm::vec3(opts.pitch * kDegree, opts.yaw * kDegree, 0.f);
+    follow = opts.follow.value_or(!opts.yaw && !opts.pitch);
+    toLight = lastLight = lightDirection();
+    rotation =
+        follow ? glm::vec3(toLight, 0.f) : glm::vec3(34.f * kDegree, 0.f, 0.f);
+    if (opts.pitch) rotation.x = *opts.pitch * kDegree;
+    if (opts.yaw) rotation.y = *opts.yaw * kDegree;
     wantedFov = opts.fov;
   }
   const float zoom = opts.fov / static_cast<float>(extent.height) * kDegree;
+  blowing = opts.blow.size() == 4 && blown < 1.f && drawn > 0;
   if (opts.blow.size() == 4 && blown < 1.f) {
     const glm::vec2 from{opts.blow[0], opts.blow[1]};
     const glm::vec2 to{opts.blow[2], opts.blow[3]};
-    mouseData.right = drawn > 0;
-    mouseData.mousePos = glm::mix(from, to, blown) * glm::vec2(width, height);
+    stroke = glm::mix(from, to, blown) * glm::vec2(width, height);
     blown += frameTimer;  // one second long
   }
   const bool overUI = settings.overlay && ImGui::GetIO().WantCaptureMouse;
@@ -419,17 +454,58 @@ void VgeExample::updateView() {
   wantedFov = std::clamp(wantedFov * std::exp(-closer), 10.f, 130.f);
   opts.fov += (wantedFov - opts.fov) * (1.f - std::exp(-10.f * dt));
   updateGusts(dt);
+  ask();
   const bool faster = dragging && mouseData.middle;
   hurry = glm::mix(hurry, faster ? kHurry : 1.f, 1.f - std::exp(-2.f * dt));
-  // The land takes at most about an eighth of the picture.
-  const float lowest = std::atan(0.76f * std::tan(0.5f * opts.fov * kDegree));
-  rotation.x = std::clamp(rotation.x, lowest, 1.5f);
+  // The view goes along with the sun. Whoever turns it keeps that distance.
+  if (follow) {
+    const glm::vec2 light = lightDirection();
+    const auto way = [](glm::vec2 from, glm::vec2 to) {
+      return glm::vec2(to.x - from.x,
+                       std::remainder(to.y - from.y, glm::two_pi<float>()));
+    };
+    const glm::vec2 left = way(toLight, light);
+    // The light itself moves, but from the sun to the moon it is a jump.
+    glm::vec2 drift = way(lastLight, light);
+    drift = dt > 0.f && glm::length(drift) < 5.f * kDegree ? drift / dt
+                                                           : glm::vec2{0.f};
+    lastLight = light;
+    // Starts and ends softly: with a gain of a quarter of the rate, the view
+    // comes to rest without swinging past the light.
+    const float rate = 0.8f;
+    glm::vec2 wanted = left * (0.25f * rate);
+    const float fastest = 12.f * kDegree * std::sqrt(hurry);
+    const float l = glm::length(wanted);
+    if (l > 0.f) wanted *= fastest * std::tanh(l / fastest) / l;
+    followSpeed =
+        glm::mix(followSpeed, wanted + drift, 1.f - std::exp(-rate * dt));
+    toLight += followSpeed * dt;
+    if (!(dragging && mouseData.left))
+      rotation += glm::vec3(followSpeed * dt, 0.f);
+  } else {
+    toLight = lastLight = lightDirection();
+    followSpeed = glm::vec2{0.f};
+  }
+  rotation.x = std::clamp(rotation.x, -1.5f, 1.5f);
   rotation.y += opts.turn * kDegree * frameTimer;
 }
 
-// The place in the sky under the mouse, on a layer with the height 1 over the
-// viewer. Near the horizon it would be very far away.
-glm::vec2 VgeExample::placeUnder(glm::vec2 mouse) const {
+// Pitch and yaw that show the sun, or the moon after dusk, over a little land
+glm::vec2 VgeExample::lightDirection() const {
+  const SunPosition sun = sunAt(opts.hour, opts.latitude, opts.day);
+  // The last glow is over, and the full moon is up on the other side.
+  const bool night = sun.elevation < -5.f * kDegree;
+  const float yaw = night ? std::atan2(-sun.north, -sun.west)
+                          : std::atan2(sun.north, sun.west);
+  const float up = std::max(night ? -sun.elevation : sun.elevation, 0.f);
+  // The land takes about an eighth of the picture while the sun is low.
+  const float low =
+      angleOf(0.76f * distanceOf(0.5f * std::min(opts.fov, 90.f) * kDegree));
+  // A narrow view has to look higher, or it would lose the light.
+  return {std::max(low + 0.12f * up, up - 0.36f * opts.fov * kDegree), yaw};
+}
+
+glm::vec3 VgeExample::directionUnder(glm::vec2 mouse) const {
   const glm::vec2 ndc = mouse / glm::vec2(width, height) * 2.f - 1.f;
   glm::vec3 d;
   if (opts.dome) {
@@ -439,19 +515,63 @@ glm::vec2 VgeExample::placeUnder(glm::vec2 mouse) const {
     const float angle = r * glm::half_pi<float>();
     d = {-to.y * std::sin(angle), std::cos(angle), to.x * std::sin(angle)};
   } else {
-    d = glm::mat3(ubo.view) * glm::vec3(ndc * glm::vec2(ubo.lens), 1.f);
+    const glm::vec2 p = ndc * glm::vec2(ubo.lens);
+    const float r = glm::length(p), angle = angleOf(r);
+    const glm::vec2 side = r > 1e-6f ? p / r * std::sin(angle) : glm::vec2{0.f};
+    d = glm::mat3(ubo.view) * glm::vec3(side, std::cos(angle));
   }
-  d = glm::normalize(d);
+  return glm::normalize(d);
+}
+
+// The place in the sky under the mouse, on a layer with the height 1 over the
+// viewer. Near the horizon it would be very far away.
+glm::vec2 VgeExample::placeUnder(glm::vec2 mouse) const {
+  const glm::vec3 d = directionUnder(mouse);
   return glm::vec2(d.x, d.z) / std::max(d.y, 0.1f);
+}
+
+void VgeExample::ask() {
+  sinceAnswer += std::min(frameTimer, 0.1f);
+  glm::vec2 at{0.f};
+  const bool overUI = settings.overlay && ImGui::GetIO().WantCaptureMouse;
+  if ((dragging && mouseData.right) || (mouseData.rightClicked && !overUI)) {
+    at = mouseData.mousePos;
+  } else if (opts.pick.size() == 2 && drawn > 0) {
+    at = glm::vec2(opts.pick[0], opts.pick[1]) * glm::vec2(width, height);
+  } else {
+    asking = false;
+    return;
+  }
+  // While the button is held, the next question waits for the last answer.
+  const bool again =
+      !asking || (question.answered == question.number && at != question.at);
+  const bool always = opts.pick.size() == 2 && drawn % 4 == 0;
+  asking = true;
+  if (!again && !always) return;
+  question.at = at;
+  question.direction = directionUnder(at);
+  question.number++;
+}
+
+void VgeExample::readAnswer() {
+  // Of the frame that has just ended; on the web it takes a few frames more.
+  Answer read;
+  std::memcpy(&read, answerBuffers[currentFrameIndex]->getMappedData(),
+              sizeof(read));
+  const int number = static_cast<int>(read.more.w);
+  if (number <= question.answered) return;
+  question.answered = number;
+  answer = read;
+  names = identify(question.direction, ubo, state, answer);
+  sinceAnswer = 0.f;
 }
 
 void VgeExample::updateGusts(float dt) {
   const auto sizeAt = [](glm::vec2 at) {  // as in pushed() of frame.glsl
     return 0.3f * std::pow(1.f + glm::dot(at, at), 0.75f);
   };
-  const bool blowing = dragging && mouseData.right;
   if (blowing) {
-    const glm::vec2 now = placeUnder(mouseData.mousePos);
+    const glm::vec2 now = placeUnder(stroke);
     if (!wasBlowing) lastPlace = now;
     const glm::vec2 way = now - lastPlace;
     if (glm::length(way) > 1e-5f) {
@@ -467,7 +587,7 @@ void VgeExample::updateGusts(float dt) {
       gust.wanted += way * 1.3f;
       const float most = 0.75f * sizeAt(gust.at), l = glm::length(gust.wanted);
       if (l > most) gust.wanted *= most / l;
-      if (trail.size() < 200) trail.push_back({mouseData.mousePos, 1.f, true});
+      if (trail.size() < 200) trail.push_back({stroke, 1.f, true});
     }
     lastPlace = now;
   } else if (wasBlowing && !trail.empty()) {
@@ -536,6 +656,99 @@ void VgeExample::updateSky(float dt) {
   move(lowWay, ubo.lowMoved, 1.f, 0.f);
   move(midWay, ubo.midMoved, 1.f + 0.9f * weather.shear, 15.f);
   move(highWay, ubo.highMoved, 1.f + 2.6f * weather.shear, 30.f);
+  updateGuests(dt);
+}
+
+// Things that come now and then, at a place that the viewer looks at
+void VgeExample::updateGuests(float dt) {
+  const auto between = [&](float from, float to) {
+    return std::uniform_real_distribution<float>(from, to)(random);
+  };
+  const auto asked = [&](const char* name) {
+    return drawn == 0 && std::find(opts.show.begin(), opts.show.end(), name) !=
+                             opts.show.end();
+  };
+  const float yaw = viewerTransform.rotation.y;
+  const auto placeAt = [&](float height, float turned, float up) {
+    const float far = height / std::tan(up * kDegree);
+    const float a = yaw + turned * kDegree;
+    return glm::vec2(std::sin(a), std::cos(a)) * far;
+  };
+  constexpr float kPlaneHeight = 10.2f, kPlaneSpeed = 0.9f;  // km, km/s
+
+  Guests& g = guests;
+  if (g.plane < 0.f) g.nextPlane -= dt;
+  if (asked("plane") || (g.plane < 0.f && g.nextPlane < 0.f)) {
+    // The line passes in front of the viewer, more or less from side to side.
+    const glm::vec2 nearest =
+        placeAt(kPlaneHeight, between(-22.f, 22.f), between(28.f, 46.f));
+    const float turn = yaw +
+                       (between(0.f, 1.f) < 0.5f ? 90.f : -90.f) * kDegree +
+                       between(-38.f, 38.f) * kDegree;
+    g.planeWay = {std::sin(turn), std::cos(turn)};
+    const float before = asked("plane") ? -1.f : 48.f;
+    g.planeAt = nearest - g.planeWay * before;
+    g.plane = 0.f;
+    g.nextPlane = between(60.f, 170.f);
+  }
+  if (g.plane >= 0.f) {
+    g.plane += dt;
+    // The trail stays in the air, and that moves.
+    g.planeAt += g.planeWay * kPlaneSpeed * dt -
+                 glm::vec2(ubo.highMoved.z, ubo.highMoved.w);
+    if (g.plane > 230.f) g.plane = -1.f;
+  }
+  const float shown =
+      g.plane < 0.f ? 0.f : 1.f - glm::smoothstep(170.f, 230.f, g.plane);
+  // Dry air: a short trail. Damp air: it stays.
+  const float damp = glm::smoothstep(0.25f, 0.7f, weather.humidityHigh);
+  ubo.plane = glm::vec4(g.planeAt, g.planeWay);
+  ubo.trail = {kPlaneHeight, shown, glm::mix(5.f, 60.f, damp), g.plane};
+
+  const float lifetime = 100.f;
+  const bool heaps = state.mid > 0.35f && state.midHeaps > 0.5f;
+  if (g.hole < 0.f && heaps) g.nextHole -= dt;
+  if (asked("hole") || (g.hole < 0.f && g.nextHole < 0.f)) {
+    g.holeAt = placeAt(state.midBase + 1.2f, between(-20.f, 20.f),
+                       between(34.f, 48.f)) +
+               midWay;
+    g.hole = asked("hole") ? 0.5f * lifetime : 0.f;
+    g.nextHole = between(80.f, 200.f);
+  }
+  ubo.hole = glm::vec4(0.f);
+  if (g.hole >= 0.f) {
+    const float part = g.hole / lifetime;
+    ubo.hole = glm::vec4(g.holeAt, 1.0f + 1.6f * part,
+                         glm::smoothstep(0.f, 0.3f, part) *
+                             (1.f - glm::smoothstep(0.7f, 1.f, part)));
+    g.hole += dt;
+    if (g.hole > lifetime) g.hole = -1.f;
+  }
+
+  // Rare and soft: nothing that flickers
+  if (g.flash < 0.f && state.towers > 0.25f) g.nextFlash -= dt / hurry;
+  if (asked("lightning") || (g.flash < 0.f && g.nextFlash < 0.f)) {
+    g.flashAt = yaw + between(-32.f, 32.f) * kDegree;
+    g.flashUp = between(0.09f, 0.16f);
+    g.flashSeed = std::floor(between(1.f, 500.f));
+    g.flash = 0.f;
+    g.nextFlash = between(8.f, 22.f);
+  }
+  ubo.flash = glm::vec4(0.f);
+  if (g.flash >= 0.f) {
+    const auto pulse = [&](float start, float calm) {
+      const float t = g.flash - start;
+      return t < 0.f ? 0.f
+                     : glm::smoothstep(0.f, 0.05f, t) * std::exp(-calm * t);
+    };
+    const bool held = std::find(opts.show.begin(), opts.show.end(),
+                                "lightning") != opts.show.end();
+    const float light =
+        held ? 0.8f : pulse(0.f, 7.f) + 0.6f * pulse(0.25f, 5.f);
+    ubo.flash = {g.flashAt, g.flashUp, light, g.flashSeed};
+    g.flash += dt / hurry;
+    if (g.flash > 1.5f && !held) g.flash = -1.f;
+  }
 }
 
 void VgeExample::updateFrame() {
@@ -557,8 +770,8 @@ void VgeExample::updateFrame() {
     ubo.lens = glm::vec4(larger * std::max(aspect, 1.f),
                          larger * std::max(1.f / aspect, 1.f), 1.f, 0.f);
   } else {
-    const float tangent = std::tan(0.5f * opts.fov * kDegree);
-    ubo.lens = glm::vec4(tangent * aspect, tangent, 0.f, 0.f);
+    const float high = distanceOf(0.5f * opts.fov * kDegree);
+    ubo.lens = glm::vec4(high * aspect, high, 0.f, 0.f);
   }
   ubo.previousLens = glm::vec4(glm::vec3(before), opts.map);
   if (before.z != ubo.lens.z) hasHistory = false;
@@ -602,9 +815,7 @@ void VgeExample::updateFrame() {
   ubo.shear = glm::vec4(windTowards(275.f), weather.shear, opts.cloudTime);
   ubo.lateLow = {past.heaps, past.sheet, past.towers, past.rain};
   ubo.lateHigh = {past.mid, past.midHeaps, past.fibers, past.heapHeight};
-  const glm::vec2 from = -windTowards(weather.windFrom);
-  ubo.mainLayer = {state.mainLow, state.mainMid, state.mainHigh,
-                   std::atan2(from.y, from.x)};
+  ubo.mainLayer = {state.mainLow, state.mainMid, state.mainHigh, 0.f};
   ubo.steps =
       glm::vec4(opts.steps, drawn % 4096, opts.scale, hasHistory ? 0.f : 1.f);
   if (!hasHistory) {
@@ -614,6 +825,13 @@ void VgeExample::updateFrame() {
   for (size_t i = 0; i < gusts.size(); i++)
     ubo.gusts[i] = glm::vec4(gusts[i].at, gusts[i].way);
   ubo.gustCount.x = static_cast<float>(gusts.size());
+  ubo.waves = {state.streets, state.waves, state.asperitas, state.mamma};
+  const float morning = opts.hour < 12.f
+                            ? glm::smoothstep(-14.f, -5.f, degrees) *
+                                  (1.f - glm::smoothstep(8.f, 22.f, degrees))
+                            : 0.f;
+  ubo.rare = {state.virga, state.lenses, state.nets, state.calm * morning};
+  ubo.pick = glm::vec4(question.direction, question.number);
   std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &ubo,
               sizeof(ubo));
   if (phaseUploads > 0) {
@@ -637,6 +855,7 @@ void VgeExample::render() {
   device.resetFences(*waitFences[currentFrameIndex]);
   prepareFrame();
   gpuTimer->read(currentFrameIndex);
+  readAnswer();
   if (scaleChanged) {
     scaleChanged = false;
     device.waitIdle();
@@ -697,6 +916,27 @@ void VgeExample::recordCommands() {
   drawInto(skyView, onePass, pipelines.skyView, layouts.two, skyImages);
   drawInto(ambient, onePass, pipelines.ambient, layouts.two, ambientImages);
   drawInto(weatherMap, twoPass, pipelines.weather, layouts.none, noImages);
+  if (question.sent != question.number) {
+    question.sent = question.number;
+    const auto compute = vk::PipelineBindPoint::eCompute;
+    const auto computing = vk::PipelineStageFlagBits::eComputeShader;
+    cmd->pipelineBarrier(
+        vk::PipelineStageFlagBits::eColorAttachmentOutput, computing, {},
+        vk::MemoryBarrier(vk::AccessFlagBits::eColorAttachmentWrite,
+                          vk::AccessFlagBits::eShaderRead),
+        nullptr, nullptr);
+    cmd->bindPipeline(compute, *pipelines.pick);
+    cmd->bindDescriptorSets(
+        compute, *layouts.pick, 0,
+        {(*frameTable)[currentFrameIndex], (*cloudImages)[0],
+         (*answerTable)[currentFrameIndex]},
+        nullptr);
+    cmd->dispatch(1, 1, 1);
+    cmd->pipelineBarrier(computing, vk::PipelineStageFlagBits::eHost, {},
+                         vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite,
+                                           vk::AccessFlagBits::eHostRead),
+                         nullptr, nullptr);
+  }
   gpuTimer->mark(*cmd);
   drawInto(clouds, twoPass, pipelines.clouds, layouts.clouds, cloudImages);
   gpuTimer->mark(*cmd);
@@ -723,9 +963,28 @@ void VgeExample::renderLoopEnding() {
   std::cout << "GPU: air and weather " << gpuTimer->undisturbed(0)
             << " ms, clouds " << gpuTimer->undisturbed(1) << " ms, rest "
             << gpuTimer->undisturbed(2) << " ms\nIn the sky:";
-  for (const std::string& name : generaOf(state))
-    std::cout << " " << name << ";";
-  std::cout << " sun at " << sunElevation / kDegree << " degrees" << std::endl;
+  for (const Name& name : generaOf(state))
+    std::cout << " " << name.english << ";";
+  std::cout << " sun at " << sunElevation / kDegree << " degrees, view to "
+            << viewerTransform.rotation.y / kDegree << ", "
+            << viewerTransform.rotation.x / kDegree << std::endl;
+  if (opts.pick.size() != 2) return;
+  std::cout << "There:";
+  for (const Name& name : names)
+    std::cout << " " << name.english << " / " << name.korean << ";";
+  std::cout << " " << answer.more.x << " km away" << std::endl;
+}
+
+void VgeExample::addFonts() {
+  ImFontAtlas* fonts = ImGui::GetIO().Fonts;
+  fonts->AddFontDefault();
+  ImFontConfig config;
+  config.MergeMode = true;
+  config.FontDataOwnedByAtlas = false;
+  config.GlyphOffset.y = 1.f;
+  fonts->AddFontFromMemoryTTF(const_cast<unsigned int*>(kKoreanFont),
+                              static_cast<int>(kKoreanFontSize), 15.f, &config,
+                              fonts->GetGlyphRangesKorean());
 }
 
 void VgeExample::onUpdateUIOverlay() {
@@ -735,8 +994,21 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::Text("GPU: clouds %.1f ms, rest %.1f ms", gpuTimer->milliseconds(1),
                 gpuTimer->milliseconds(0) + gpuTimer->milliseconds(2));
   ImGui::Separator();
-  for (const std::string& name : generaOf(state))
-    ImGui::BulletText("%s", name.c_str());
+  const auto line = [](const Name& name) {
+    ImGui::BulletText("%s", name.english.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", name.korean.c_str());
+  };
+  for (const Name& name : generaOf(state)) line(name);
+  ImGui::Separator();
+  if (names.empty()) {
+    ImGui::TextDisabled("right click: what is there?");
+  } else {
+    ImGui::TextUnformatted("There");
+    for (const Name& name : names) line(name);
+    if (answer.high.w < 0.9f)
+      ImGui::Text("%.1f km away, %.1f km high", answer.more.x, answer.more.y);
+  }
   ImGui::Separator();
 
   if (ImGui::BeginCombo("sky", presets()[preset].name)) {
@@ -755,7 +1027,7 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::SliderFloat("time", &opts.hour, 0.f, 23.99f, "%.2f h");
     ImGui::SliderFloat("minutes per second", &opts.sunSpeed, 0.f, 30.f);
     ImGui::SliderFloat("day of the year", &opts.day, 1.f, 365.f, "%.0f");
-    ImGui::SliderFloat("latitude", &opts.latitude, -80.f, 80.f, "%.0f");
+    ImGui::SliderFloat("latitude", &opts.latitude, -80.f, 80.f, "%.1f");
     ImGui::Text("%.1f degrees high", sunElevation / kDegree);
   }
   // The sliders set where the weather goes to.
@@ -783,6 +1055,7 @@ void VgeExample::onUpdateUIOverlay() {
                        "%.0f x");
   }
   if (ImGui::CollapsingHeader("View", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::Checkbox("follow the sun and the moon", &follow);
     ImGui::Text("To %s", compass(viewerTransform.rotation.y / kDegree));
     ImGui::SliderFloat("angle", &wantedFov, 10.f, 130.f, "%.0f");
     ImGui::Checkbox("whole sky in a circle", &opts.dome);
@@ -801,7 +1074,49 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::Checkbox("stop everything", &opts.paused);
   }
   drawTrail();
+  drawNames();
   drawHelp();
+}
+
+// Next to the place, too: the panel may be closed, as on a phone.
+void VgeExample::drawNames() const {
+  const float light = std::clamp(5.f - sinceAnswer, 0.f, 1.f);
+  if (names.empty() || light <= 0.f) return;
+  ImDrawList* list = ImGui::GetBackgroundDrawList();
+  const auto color = [&](float white, float alpha) {
+    return ImGui::GetColorU32(ImVec4(white, white, white, alpha * light));
+  };
+  // It stays at its place in the sky while the view turns.
+  glm::vec2 at = question.at;
+  if (!opts.dome) {
+    const glm::vec3 c =
+        glm::transpose(glm::mat3(ubo.view)) * question.direction;
+    const float angle = std::acos(std::clamp(c.z, -1.f, 1.f));
+    if (angle > 1.9f) return;
+    const float l = std::max(glm::length(glm::vec2(c)), 1e-6f);
+    const glm::vec2 p = glm::vec2(c) / l * distanceOf(angle);
+    at = (p / glm::vec2(ubo.lens) * 0.5f + 0.5f) * glm::vec2(width, height);
+  }
+  list->AddCircle(ImVec2(at.x + 1, at.y + 1), 9.f, color(0.f, 0.5f), 24, 1.5f);
+  list->AddCircle(ImVec2(at.x, at.y), 9.f, color(1.f, 0.9f), 24, 1.5f);
+  const float step = ImGui::GetTextLineHeightWithSpacing();
+  const size_t count = std::min<size_t>(names.size(), 3);
+  std::array<std::string, 3> lines;
+  float wide = 0.f;
+  for (size_t i = 0; i < count; i++) {
+    lines[i] = names[i].english + "  " + names[i].korean;
+    wide = std::max(wide, ImGui::CalcTextSize(lines[i].c_str()).x);
+  }
+  // On the right, or below where there is no room
+  const bool right = at.x + 18.f + wide < width;
+  const float x = right ? at.x + 18.f : std::max(width - wide - 6.f, 4.f);
+  const float y =
+      std::clamp(at.y + (right ? -7.f : 14.f), 4.f, height - step * count);
+  for (size_t i = 0; i < count; i++) {
+    const float down = y + step * static_cast<float>(i);
+    list->AddText(ImVec2(x + 1, down + 1), color(0.f, 0.7f), lines[i].c_str());
+    list->AddText(ImVec2(x, down), color(1.f, 1.f), lines[i].c_str());
+  }
 }
 
 // Streaks where the mouse has blown, for a moment
@@ -838,7 +1153,7 @@ void VgeExample::drawHelp() {
       ImGui::BeginTable("keys", 2)) {
     const std::array<std::array<const char*, 2>, 5> rows{{
         {"left drag", "look around"},
-        {"right drag", "wind: pushes the clouds under the mouse"},
+        {"right button", "names what is there: cloud, halo, rainbow..."},
         {"wheel", "angle of view"},
         {"middle button, held", "time runs faster"},
         {"arrow keys", "look around"},

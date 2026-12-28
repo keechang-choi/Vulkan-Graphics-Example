@@ -51,7 +51,9 @@ vec3 cloudLight(float depth, vec3 phase, float cosine) {
 }
 
 // Crystals that float like leaves, flat side down: sundogs left and right of
-// the sun, and the circumzenithal arc
+// the sun, the circles around the zenith and along the horizon, the pillar and
+// the circle at the height of the sun. Pencils that lie flat: the arcs that
+// touch the halo above and below
 vec3 flatCrystals(vec3 d) {
   vec3 s = frame.light.xyz;
   float sunUp = asin(clamp(s.y, -1.0, 1.0)), up = asin(clamp(d.y, -1.0, 1.0));
@@ -66,13 +68,45 @@ vec3 flatCrystals(vec3 d) {
     vec3 tail = smoothstep(vec3(-0.012), vec3(0.008), past) * exp(-max(past, vec3(0.0)) * 22.0);
     float level = (up - sunUp) / 0.016;
     light += tail * exp(-0.5 * level * level) * 7.0;
+    // Mirrored by upright faces: white, all around the horizon
+    light += 0.16 * exp(-0.5 * level * level) * smoothstep(0.1, 0.5, side);
+    // Mirrored by the nearly level faces while the sun is low
+    float wide = side * cosUp / 0.011, far = abs(up - sunUp);
+    light += 2.2 * exp(-0.5 * wide * wide) * exp(-far / 0.10) * smoothstep(0.22, 0.03, sunUp);
+  }
+  vec2 across = d.xz - s.xz;
+  if (sunUp > -0.02 && dot(across, across) > 1e-6) {
+    // The one axis for which the ray stays symmetric in the crystal. Along it
+    // nothing changes, across it the ice seems to bend more (Bravais).
+    vec2 axis = normalize(vec2(-across.y, across.x));
+    float c = dot(axis, s.xz), rest = max(1.0 - c * c, 1e-3);
+    vec3 a = vec3(axis.x, 0.0, axis.y) * c;
+    float turned = acos(clamp(dot(d - a, s - a) / rest, -1.0, 1.0));
+    vec3 bent = sqrt(ice * ice - c * c) / sqrt(rest) * 0.5;
+    vec3 past = turned - (2.0 * asin(min(bent, vec3(1.0))) - PI / 3.0);
+    vec3 arc = smoothstep(vec3(-0.010), vec3(0.006), past) * exp(-max(past, vec3(0.0)) * 26.0);
+    light += arc * 1.5 * exp(-c * c * 9.0) * step(bent.b, 0.999);
+  }
+  // In at a side, out at the base: only below a very high sun
+  vec3 low = ice * ice - s.y * s.y;
+  if (low.b < 1.0) {
+    vec3 arc = (up - acos(sqrt(low))) / 0.013;
+    light += exp(-0.5 * arc * arc) * 0.5 * (1.0 - smoothstep(0.6, 1.5, side));
   }
   vec3 height = ice * ice - cosUp * cosUp;
   if (sunUp > 0.0 && height.b < 1.0) {
     vec3 arc = (up - asin(sqrt(height))) / 0.011;
-    light += exp(-0.5 * arc * arc) * 0.55 * (1.0 - smoothstep(0.5, 1.4, side));
+    light += exp(-0.5 * arc * arc) * 0.42 * (1.0 - smoothstep(0.5, 1.4, side));
   }
   return light * frame.highShape.y;
+}
+
+// Droplets of the same size at a thin rim: every size has its corona at another
+// angle, and together they shimmer like mother-of-pearl.
+vec3 iridescence(float away, float size) {
+  float x = away * mix(16.0, 44.0, size);
+  vec3 bands = 0.5 + 0.5 * cos(2.0 * PI * (x * vec3(0.80, 0.98, 1.22) - vec3(0.0, 0.05, 0.1)));
+  return mix(vec3(1.0), bands * 1.9, 0.75 * smoothstep(0.03, 0.09, away) * smoothstep(0.55, 0.2, away));
 }
 
 void main() {
@@ -96,9 +130,13 @@ void main() {
   float jitter = fract(interleaved(cell) + 0.61803399 * float(n % 64));
   float cosine = dot(d, frame.light.xyz);
   vec3 dropletPhase = phaseOf(kDroplets, cosine);
+  // In the light of the moon eyes hardly see colors: halos and bows are pale.
+  float colors = smoothstep(0.002, 0.3, frame.light.w);
   vec3 icePhase = mix(vec3(henyeyGreenstein(cosine, 0.75)), phaseOf(kIce, cosine), 0.6 * frame.highShape.z);
-  icePhase += flatCrystals(d);
+  icePhase += flatCrystals(d) * mix(0.06, 1.0, colors);
   vec3 rainPhase = phaseOf(kRain, cosine);
+  icePhase = mix(mix(vec3(henyeyGreenstein(cosine, 0.75)), vec3(luminance(icePhase)), 0.35), icePhase, colors);
+  rainPhase = mix(mix(vec3(0.25 / PI), vec3(luminance(rainPhase)), 0.25), rainPhase, colors);
   vec3 skyLight = texelFetch(ambientLight, ivec2(0, 0), 0).rgb;
   vec3 groundLight = texelFetch(ambientLight, ivec2(1, 0), 0).rgb;
 
@@ -134,7 +172,7 @@ void main() {
     if (inRain) dt = min(dt, 0.35 + 0.05 * t);
     if (inLow) dt = min(dt, 0.03 + 0.005 * t);
     if (inMid) dt = min(dt, min(frame.mid.y / slope / 12.0, 0.05 + 0.012 * t));
-    if (inHigh) dt = min(dt, min(frame.high.y / slope / 18.0, 0.3 + 0.015 * t));
+    if (inHigh) dt = min(dt, min(frame.high.y / slope / 26.0, 0.3 + 0.015 * t));
     if (first) {
       t += dt * jitter;
       first = false;
@@ -166,7 +204,15 @@ void main() {
       float depth = 0.0;
       if (water > 0.0 || inRain) depth = depthToLight(p, h, 0.5 + 0.5 * jitter);
       vec3 source = vec3(0.0);
-      if (water > 0.0) source += water * cloudLight(depth, dropletPhase, cosine);
+      if (water > 0.0) {
+        vec3 shine = cloudLight(depth, dropletPhase, cosine);
+        float rim = inMid ? smoothstep(2.0, 0.3, depth) * smoothstep(0.75, 0.15, midInside) * colors : 0.0;
+        if (rim > 0.0 && cosine > 0.8) {
+          float size = textureLod(shapeNoise, (p + vec3(frame.midMoved.x, 0.0, frame.midMoved.y)) / 6.1, 0.0).a;
+          shine *= mix(vec3(1.0), iridescence(acos(min(cosine, 1.0)), saturate(size * 1.6 - 0.3 + 0.3 * midInside)), rim);
+        }
+        source += water * shine;
+      }
       if (rain > 0.0)
         source += rain * (rainPhase + 0.4 / (4.0 * PI)) * exp(-depth) * shadowAt(p, h);
       if (ice > 0.0) source += ice * (icePhase + 0.35 / (4.0 * PI)) ;
@@ -204,6 +250,15 @@ void main() {
     vec3 airRest;
     vec3 inFront = throughAir(d, 0.0, mean, 10, airRest);
     light = light * airRest + inFront * (1.0 - rest);
+  }
+
+  // Crystals too few to be seen as a cloud: halos and arcs go on in the blue gaps.
+  if (d.y > 0.02 && frame.light.y > -0.05) {
+    float damp = saturate(2.0 * frame.high.z + 2.0 * frame.high.w) * (0.35 + 0.65 * frame.highShape.z);
+    vec2 p = d.xz / d.y * frame.high.x + frame.highMoved.xy;
+    float patchy = 0.75 + 0.25 * sin(p.x / 9.0 + 1.6 * sin(p.y / 13.0));
+    float few = 0.03 * damp * patchy / max(d.y, 0.25) * smoothstep(0.02, 0.15, d.y);
+    light += rest * few * icePhase * lightAt(frame.high.x, frame.light.y) * frame.light.w * lightAt(kEye, d.y);
   }
 
   // Air in the shadow of clouds does not glow. That part is taken away again.

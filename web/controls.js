@@ -93,6 +93,9 @@ export const SCENES = {
     ["sunrise", "--preset fair --time 5.4 --yaw 180 --sun-speed 0.6"],
     ["halo and sundogs", "--preset halo --time 16.6 --wander 0 --sun-speed 0.2"],
     ["rainbow", "--preset storm --time 17.6 --yaw 180 --fov 90 --cloud-time 26000 --wander 0 --sun-speed 0.2 --cloud-speed 5"],
+    ["lens clouds", "--preset lens --time 17 --wander 0 --sun-speed 0.4"],
+    ["airplane and its trail", "--preset wisps --show plane"],
+    ["fog in the valleys", "--preset clear --time 5.9 --wander 0 --sun-speed 0.4"],
     ["whole sky in a circle", "--dome"],
     ...["clear", "wisps", "mackerel", "overcast", "rain", "breaking", "storm"]
       .map((name) => [name, `--preset ${name} --wander 0`]),
@@ -145,7 +148,7 @@ const MOUSE = {
   ],
   sky: [
     ["L look", "left button: look around"],
-    ["R wind", "right button: pushes the clouds"],
+    ["R name", "right button: names the cloud or the light at that place"],
     ["M faster", "middle button: time runs faster while held"],
   ],
   cloth: [["L grab", "left button"], ["R", "right button"], ["M", "middle button"]],

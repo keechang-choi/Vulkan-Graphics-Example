@@ -46,12 +46,13 @@ struct Clouds {
   float midBase, midThickness, mid, midHeaps;
   float highBase, highThickness, fibers, veil, ripples;
   float flatCrystals;
+  // Varieties and rare guests
+  float lenses, streets, waves, asperitas, mamma, virga, nets;
+  float calm;  // nights without wind: fog in the valleys
   // How much the low, middle and high clouds stand out, 0 to 1
   float mainLow, mainMid, mainHigh;
 };
 Clouds cloudsOf(const Weather& weather);
-// Latin names of the clouds in the sky, those that stand out first
-std::vector<std::string> generaOf(const Clouds& clouds);
 
 struct SunPosition {
   float north, up, west;  // direction

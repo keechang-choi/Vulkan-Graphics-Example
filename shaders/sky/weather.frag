@@ -50,14 +50,16 @@ vec3 heaps(vec2 p, float size, float lifetime, float chance, float salt, float r
       age = fract(age);
       // Soft, so that more or less humidity makes a heap grow or shrink
       float strong = smoothstep(0.0, 0.25, chance - now.z * 0.95) *
-                     smoothstep(0.0, 0.35, age) * (1.0 - smoothstep(0.62, 1.0, age));
+                     smoothstep(0.0, 0.4, age) * (1.0 - smoothstep(0.5, 1.0, age));
       vec2 middle = (c + 0.2 + 0.6 * now.xy) * size;
       float radius = size * mix(0.35, 0.85, more.x * more.x) * (0.35 + 0.65 * strong);
       // Longer than wide, each in another direction
       float turn = more.z * PI, longer = 1.0 + 0.7 * now.x;
       vec2 o = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * (p - middle);
       float even = length(o * vec2(1.0 / longer, longer * 0.85)) / radius;
-      float d = even + rough;
+      // It gathers out of shreds, and falls apart into shreds.
+      float loose = 1.3 * (1.0 - smoothstep(0.0, 0.4, age)) + 1.9 * smoothstep(0.5, 1.0, age);
+      float d = even + rough * (1.0 + loose);
       float blob = strong * smoothstep(1.0, 0.1, d);
       empty *= 1.0 - blob;
       float w = blob * blob + 1e-6;
@@ -79,19 +81,26 @@ void main() {
   float blown;
   here = place - pushed(place, frame.low.x + 0.6, blown);
   vec2 p = here + frame.lowMoved.xy;
-  vec2 bent = p + 1.1 * (vec2(fbm(p * 0.45, time / 1500.0, 3), fbm(p * 0.45 + 40.0, time / 1500.0, 3)) - 0.5);
+  // Slow eddies stretch and fold everything while it drifts.
+  vec2 bent = p + 2.0 * (vec2(fbm(p * 0.4, time / 700.0, 3), fbm(p * 0.4 + 40.0, time / 700.0, 3)) - 0.5) +
+              5.0 * (vec2(fbm(p / 13.0 + 7.0, time / 2600.0, 2), fbm(p / 13.0 + 90.0, time / 2600.0, 2)) - 0.5);
   float region = fbm(p / 26.0, time / 6000.0, 3);
 
-  // New weather comes with the wind: there it has already changed, on the other
-  // side of the sky it is still as before.
-  vec2 from = vec2(cos(frame.mainLayer.w), sin(frame.mainLayer.w));
-  float arrived = smoothstep(-0.9, 0.9, dot(here, from) / (25.0 + length(here)) + 1.6 * (region - 0.5));
+  // New weather begins in many places at once, in some earlier than in others.
+  float arrived = smoothstep(0.3, 0.7, fbm(p / 6.0 + 23.0, time / 1800.0, 3));
   vec4 low = mix(frame.lateLow, vec4(frame.low.zw, frame.lowShape.z, frame.lowShape.w), arrived);
   vec4 upper = mix(frame.lateHigh, vec4(frame.mid.zw, frame.high.z, frame.lowShape.x), arrived);
   float chance = low.x * mix(0.45, 1.45, smoothstep(0.3, 0.7, region));
+  // Radiatus: rolls along the wind collect the heaps in streets. All of them
+  // are parallel and seem to come from one point of the horizon.
+  float across = dot(p, vec2(-frame.shear.y, frame.shear.x));
+  float street = 0.5 + 0.5 * sin(across * 1.02 + 2.2 * (fbm(p / 17.0 + 5.0, time / 3000.0, 2) - 0.5) * 4.0);
+  chance *= mix(1.0, 0.25 + 1.15 * street, frame.waves.x);
   // Ragged outlines, from large bays to small ones
-  float rough = 1.5 * (fbm(p * 0.8, time / 900.0, 5) - 0.5);
-  vec3 small = heaps(bent, 2.6, 1500.0, chance, 3.0, rough);
+  float rough = 1.5 * (fbm(p * 0.8, time / 420.0, 5) - 0.5);
+  // Small ones are a little slower: they join the large ones and get lost again.
+  vec2 slower = bent - 0.13 * frame.lowMoved.xy;
+  vec3 small = heaps(slower, 2.6, 1500.0, chance, 3.0, rough);
   vec3 large = heaps(bent, 6.5, 2600.0, chance * 0.85, 91.0, rough * 0.8);
   // Towers are rare, wide and long-lived.
   float towers = low.z;
@@ -111,24 +120,26 @@ void main() {
   // The wind frays what it pushes.
   cover = max(cover, tower.x) * (1.0 - 0.4 * blown);
 
-  float sheetNoise = fbm(p / 9.0, time / 2400.0, 5);
+  float sheetNoise = fbm(bent / 9.0, time / 1300.0, 5);
   float sheet = covered(sheetNoise, low.y, 0.35);
   // Showers fall from the large heaps between the towers, too.
-  float showers = low.z * 0.75 * smoothstep(0.45, 0.9, large.x);
+  float showers = low.z * 0.75 * smoothstep(0.2, 0.9, large.x);
   float rain = low.w *
-               max(max(smoothstep(0.15, 0.6, tower.x), showers), sheet * smoothstep(0.35, 0.6, region));
+               max(max(smoothstep(0.03, 0.6, tower.x), showers), sheet * smoothstep(0.35, 0.6, region));
   outLow = vec4(cover, max(height, 0.05), sheet, base);
 
   here = place - pushed(place, frame.mid.x + 0.9, blown);
   p = here + frame.midMoved.xy;
   // The other layers keep to the gaps of the one that stands out.
   float gaps = (0.5 - region) * 0.7;
-  float mid = covered(fbm(p / 15.0, time / 3600.0, 4) + gaps * frame.mainLayer.x, upper.x, 0.3);
+  float mid = covered(fbm(p / 15.0 + 0.35 * (fbm(p / 8.0, time / 1100.0, 2) - 0.5), time / 1700.0, 4) + gaps * frame.mainLayer.x, upper.x, 0.3);
+  mid *= mix(1.0, 0.45 + 0.75 * (0.5 + 0.5 * sin(dot(p, vec2(-frame.shear.y, frame.shear.x)) * 0.75 + 1.0)), 0.6 * frame.waves.x);
+  mid = min(mid, 1.0);
   float kind = saturate(upper.y + 0.9 * (fbm(p / 40.0 + 9.0, time / 7000.0, 2) - 0.5));
 
   here = place - pushed(place, frame.high.x + 1.5, blown);
   p = here + frame.highMoved.xy;
-  float fibers = covered(fbm(p / 28.0, time / 5000.0, 4) + gaps * max(frame.mainLayer.x, frame.mainLayer.y),
+  float fibers = covered(fbm(p / 28.0, time / 2300.0, 4) + gaps * max(frame.mainLayer.x, frame.mainLayer.y),
                          upper.z, 0.45);
   outHigh = vec4(mid, kind, fibers, rain);
 }

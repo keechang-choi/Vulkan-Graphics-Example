@@ -1,5 +1,6 @@
 #pragma once
 
+#include "names.hpp"
 #include "optics.hpp"
 #include "vge_base.hpp"
 #include "vgeu_build.hpp"
@@ -10,6 +11,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -24,13 +26,15 @@ struct Options {
   float sunSpeed = 1.5f;     // minutes per second
   float cloudSpeed = 40.f;   // times the real speed
   float cloudTime = 5000.f;  // seconds, where the clouds start
-  float latitude = 37.5f;
-  float day = 110.f;    // of the year
-  float droplet = 9.f;  // micrometers
+  float latitude = 37.57f;   // Seoul
+  float day = 110.f;         // of the year
+  float droplet = 9.f;       // micrometers
   float exposure = 1.f;
   bool dome = false;
-  float yaw = 0.f, pitch = 34.f, fov = 80.f;  // degrees, yaw 0: west
-  float turn = 0.f;                           // degrees per second
+  std::optional<bool> follow;
+  std::optional<float> yaw, pitch;  // degrees, yaw 0: west
+  float fov = 70.f;
+  float turn = 0.f;  // degrees per second
 #ifdef __EMSCRIPTEN__
   int scale = 2;  // pixels per pixel of the clouds
   int steps = 160;
@@ -41,7 +45,9 @@ struct Options {
   int map = 1024;
   bool paused = false;
   bool checkOptics = false;
-  std::vector<float> blow;  // a stroke of wind without a mouse
+  std::vector<float> blow;        // a stroke of wind
+  std::vector<float> pick;        // asks for the name of a place
+  std::vector<std::string> show;  // rare guests that are there at once
 };
 
 // Matches shaders/sky/frame.glsl, where the parts are explained.
@@ -70,6 +76,13 @@ struct FrameUbo {
   glm::vec4 steps{0.f};
   std::array<glm::vec4, 6> gusts{};
   glm::vec4 gustCount{0.f};
+  glm::vec4 waves{0.f};
+  glm::vec4 rare{0.f};
+  glm::vec4 hole{0.f};
+  glm::vec4 plane{0.f};
+  glm::vec4 trail{0.f};
+  glm::vec4 flash{0.f};
+  glm::vec4 pick{0.f};
 };
 
 class VgeExample : public VgeBase {
@@ -83,6 +96,7 @@ public:
   void windowResized() override;
   void renderLoopEnding() override;
   void onUpdateUIOverlay() override;
+  void addFonts() override;
 
   Options opts{};
 
@@ -104,11 +118,17 @@ private:
   void updateOptics();
 
   void updateView();
+  glm::vec2 lightDirection() const;
+  glm::vec3 directionUnder(glm::vec2 mouse) const;
   glm::vec2 placeUnder(glm::vec2 mouse) const;
+  void ask();
+  void readAnswer();
+  void drawNames() const;
   void updateGusts(float dt);
   void drawTrail() const;
   void drawHelp();
   void updateSky(float dt);
+  void updateGuests(float dt);
   void updateFrame();
   void recordCommands();
   void drawFullscreen(const vk::raii::Pipeline& pipeline,
@@ -136,16 +156,17 @@ private:
   struct Layouts {
     vk::raii::PipelineLayout none = nullptr, one = nullptr, two = nullptr,
                              clouds = nullptr, temporal = nullptr,
-                             compose = nullptr;
+                             compose = nullptr, pick = nullptr;
   } layouts;
   struct Pipelines {
     vk::raii::Pipeline transmittance = nullptr, many = nullptr,
                        skyView = nullptr, ambient = nullptr, weather = nullptr,
-                       clouds = nullptr, temporal = nullptr, compose = nullptr;
+                       clouds = nullptr, temporal = nullptr, compose = nullptr,
+                       pick = nullptr;
   } pipelines;
 
   Weather weather, target;
-  Weather late;  // follows the weather, for the other side of the sky
+  Weather late;  // follows the weather, for the places where it changes later
   Clouds state{};
   int preset = 0;
   float sinceChange = 0.f;
@@ -160,8 +181,8 @@ private:
     glm::vec2 at, way, wanted;
   };
   std::vector<Gust> gusts;
-  glm::vec2 lastPlace{0.f};
-  bool wasBlowing = false;
+  glm::vec2 stroke{0.f}, lastPlace{0.f};
+  bool blowing = false, wasBlowing = false;
   float blown = 0.f;  // of the stroke of --blow
   struct TrailPoint {
     glm::vec2 at;  // pixels
@@ -169,7 +190,32 @@ private:
     bool goesOn;
   };
   std::vector<TrailPoint> trail;
-  float wantedFov = 80.f;
+
+  // The right button asks what there is in a direction.
+  std::vector<std::unique_ptr<vgeu::VgeuBuffer>> answerBuffers;
+  Table answerTable;
+  struct Question {
+    glm::vec2 at{-1.f};  // pixels
+    glm::vec3 direction{0.f, 1.f, 0.f};
+    int number = 0, sent = 0, answered = 0;
+  } question;
+  Answer answer;
+  std::vector<Name> names;
+  float sinceAnswer = 1e3f;  // seconds
+  bool asking = false;
+
+  // An airplane, a hole in the clouds, lightning: now and then
+  std::mt19937 random{7};
+  struct Guests {
+    float nextPlane = 20.f, nextHole = 15.f, nextFlash = 4.f;
+    float plane = -1.f, hole = -1.f, flash = -1.f;  // seconds, below 0: none
+    glm::vec2 planeAt{0.f}, planeWay{1.f, 0.f}, holeAt{0.f};
+    float flashAt = 0.f, flashUp = 0.13f, flashSeed = 0.f;
+  } guests;
+  float wantedFov = 70.f;
+  bool follow = true;
+  // Pitch and yaw to the sun as the view follows it, and per second
+  glm::vec2 toLight{0.f}, followSpeed{0.f}, lastLight{0.f};
   bool showHelp = false;
   float hurry = 1.f;  // how much faster time runs
   bool hasHistory = false;
