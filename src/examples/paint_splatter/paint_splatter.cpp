@@ -75,6 +75,15 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "depth of the wet film the scene starts with (world units)");
   app.add_option("--drop-speed", dropSpeedOverride,
                  "speed at which paint leaves the spoid");
+  app.add_option_function<std::string>(
+         "--paint",
+         [this](const std::string& name) {
+           for (int i = 0; i < static_cast<int>(std::size(kPaintKinds)); i++)
+             if (name == kPaintKinds[i].name) paintKind = i;
+         },
+         "kind of paint: plain, watercolor, gouache, acrylic, oil, ink")
+      ->check(CLI::IsMember(std::vector<std::string>{
+          "plain", "watercolor", "gouache", "acrylic", "oil", "ink"}));
   app.add_option("--transparency", transparencyOverride,
                  "0 = opaque paint, 1 = barely tints what is below it")
       ->check(CLI::Range(0.f, 1.f));
@@ -338,7 +347,6 @@ void VgeExample::applyPreset(Preset preset) {
   dryRate = 0.7f;
   depositRadius = 0.05f;
   coverageK = 4.f;
-  transparency = transparencyOverride.value_or(0.f);
   streamRate = 1200.f;
   massDrainRate = 0.f;
   stopWhenFull = true;
@@ -445,17 +453,14 @@ void VgeExample::applyPreset(Preset preset) {
   pendulumChains.assign(1, chain);
   spoids.assign(count, spoid);
   selectedSpoidUi = 0;
-  if (viscosityOverride) xsphC = *viscosityOverride;
   if (tensionOverride) surfaceTension = *tensionOverride;
   if (frictionOverride) floorFriction = *frictionOverride;
-  if (dryRateOverride) dryRate = *dryRateOverride;
   if (filmDepthOverride) filmDepth = *filmDepthOverride;
   if (dropSpeedOverride)
     for (Spoid& s : spoids) s.emissionVelocity = *dropSpeedOverride;
-  if (!concentrationOverride.empty())
-    for (size_t i = 0; i < spoids.size(); i++)
-      spoids[i].concentration =
-          concentrationOverride[std::min(i, concentrationOverride.size() - 1)];
+  sceneViscosity = xsphC;
+  sceneDryRate = dryRate;
+  applyPaintKind();
   const SpoidControlMode presetControl = control;
   control = controlOverride.value_or(control);
   if (spoidControlMode != control) setSpoidControlMode(control);
@@ -468,6 +473,24 @@ void VgeExample::applyPreset(Preset preset) {
   // The base class rebuilds the view from this transform on every move.
   viewerTransform.translation = camera.getPosition();
   viewerTransform.rotation = camera.getRotationYXZ();
+}
+
+// Paint that is already on the canvas keeps its concentration, but the
+// transparency is one value for the whole picture.
+void VgeExample::applyPaintKind() {
+  const PaintKind& kind = kPaintKinds[paintKind];
+  transparency = transparencyOverride.value_or(kind.transparency);
+  xsphC = viscosityOverride.value_or(kind.viscosity < 0.f ? sceneViscosity
+                                                          : kind.viscosity);
+  dryRate = dryRateOverride.value_or(sceneDryRate * kind.drying);
+  wetGloss = kind.gloss;
+  relief = kind.relief;
+  rim = kind.rim;
+  for (size_t i = 0; i < spoids.size(); i++)
+    spoids[i].concentration = concentrationOverride.empty()
+                                  ? kind.concentration
+                                  : concentrationOverride[std::min(
+                                        i, concentrationOverride.size() - 1)];
 }
 
 void VgeExample::restartSimulation() {
@@ -1682,20 +1705,24 @@ void VgeExample::createFluidComposite() {
 // depositStrength over the particles of a layer, each spread by the stamp of
 // deposit.comp, whose integral is 0.3 pi radius^2. The liquid is drawn thicker
 // than it is, as the ellipsoids overlap (radius in fluid_depth.vert).
-glm::vec4 VgeExample::liquidOpacity() const {
+float VgeExample::pigmentSumPerDepth() const {
   const float particlesPerVolume = 1.f / (0.03f * 0.03f * 0.03f);
   const float texel = kCanvasWorld / static_cast<float>(kCanvasTexRes);
   const float radius = glm::clamp(depositRadius, texel, 48.f * texel);
-  const float drawnRadius = 0.05f * pointScale;
-  const float drawnVolume = 4.f / 3.f * glm::pi<float>() * drawnRadius *
-                            drawnRadius * drawnRadius * particlesPerVolume;
-  const float dried = coverageK * depositStrength * particlesPerVolume * 0.3f *
-                      glm::pi<float>() * radius * radius / drawnVolume;
+  return particlesPerVolume * 0.3f * glm::pi<float>() * radius * radius;
+}
+
+glm::vec4 VgeExample::liquidOpacity() const {
+  const float drawnRadius = 0.05f * pointScale / 0.03f;  // in particle spacings
+  const float drawnVolume =
+      4.f / 3.f * glm::pi<float>() * drawnRadius * drawnRadius * drawnRadius;
+  const float dried =
+      coverageK * depositStrength * pigmentSumPerDepth() / drawnVolume;
   const float opaque = 9.f * fluidThicknessScale;
   // Falls quickly, so that slightly transparent paint already keeps its
   // strength when it dries.
   const float opaqueness = std::pow(1.f - transparency, 3.f);
-  return {opaque * hidingScale(), dried * hidingScale(), opaqueness, 0.f};
+  return {opaque * hidingScale(), dried * hidingScale(), opaqueness, wetGloss};
 }
 
 // The outline of a dry mark is a contour of the summed pigment. One value for
@@ -3171,6 +3198,9 @@ void VgeExample::updateComputeUbo() {
   compute.ubo.paintSetRate = paintSetRate;  // wet->dry settle rate (all modes)
   compute.ubo.accScale = accScale;
   compute.ubo.outlineAt = outlineConcentration();
+  compute.ubo.relief =
+      relief / std::max(depositStrength * pigmentSumPerDepth(), 1e-6f);
+  compute.ubo.rim = rim;
   compute.ubo.mixStrength = mixStrength;
   compute.ubo.confineToCanvas = confineToCanvas ? 1.f : 0.f;  // x/z wall clamp
   // Tub rim height in ABSOLUTE world units above the floor. Clamp just under
@@ -3838,8 +3868,9 @@ void VgeExample::buildCommandBuffers() {
           nullptr, preBarriers);
     }
     // These sliders change the whole picture, not only where paint lands.
-    if (const glm::vec3 now(coverageK * hidingScale(), maxDensity,
-                            outlineConcentration());
+    if (const std::array<float, 5> now{coverageK * hidingScale(), maxDensity,
+                                       outlineConcentration(),
+                                       compute.ubo.relief, rim};
         now != resolvedWith) {
       resolvedWith = now;
       drawCmdBuffers[currentFrameIndex].fillBuffer(tileBuffer->getBuffer(), 0,
@@ -4346,6 +4377,17 @@ void VgeExample::onUpdateUIOverlay() {
 
   // --- the liquid itself ---
   if (ImGui::CollapsingHeader("Paint", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::Combo(
+            "kind", &paintKind,
+            [](void*, int i, const char** text) {
+              *text = kPaintKinds[i].name;
+              return true;
+            },
+            nullptr, static_cast<int>(std::size(kPaintKinds))))
+      applyPaintKind();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Sets transparency, concentration, viscosity, drying and gloss.");
     ImGui::DragFloat("viscosity", &xsphC, 0.005f, 0.f, 1.f, "%.3f");
     ImGui::DragFloat("surface tension", &surfaceTension, 0.01f, 0.f, 5.f,
                      "%.2f");
@@ -4465,6 +4507,15 @@ void VgeExample::onUpdateUIOverlay() {
         ImGui::SetTooltip(
             "Pigment in the liquid. Watery paint is pale, lets what is below\n"
             "through and hardly tints a stronger one. For new paint.");
+      // Hue, saturation and value suit paint better than RGB. Only the default:
+      // a right click on the colour still offers the others.
+      static const bool hsv = [] {
+        ImGui::SetColorEditOptions(
+            ImGuiColorEditFlags_DisplayHSV | ImGuiColorEditFlags_Uint8 |
+            ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_PickerHueWheel);
+        return true;
+      }();
+      (void)hsv;
       edited(ImGui::ColorEdit3("color", &s.color.x), &Spoid::color);
       if (spoidControlMode == SpoidControlMode::Pendulum) {
         edited(
@@ -4576,6 +4627,14 @@ void VgeExample::onUpdateUIOverlay() {
       ImGui::SetTooltip(
           "Of the liquid and of the dry paint.\n"
           "0: hides what is below; 1: barely tints it.");
+    ImGui::SliderFloat("relief", &relief, 0.f, 2.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Thickness of the dry paint, seen by its light and shadow.\n"
+          "0: flat; 0.5: half has evaporated; 1: as poured.");
+    ImGui::SliderFloat("dark rim", &rim, 0.f, 2.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Pigment that gathers at the edge, as in watercolour.");
     ImGui::DragFloat("coverage", &coverageK, 0.02f, 0.05f, 20.f, "%.2f");
     if (mixMode == 2) {
       ImGui::SliderFloat("pigment strength", &mixStrengthUi, 0.2f, 1.f, "%.2f");
@@ -4597,6 +4656,7 @@ void VgeExample::onUpdateUIOverlay() {
 
   if (ImGui::CollapsingHeader("Look")) {
     ImGui::Checkbox("water instead of paint", &fluidWaterMode);
+    ImGui::DragFloat("gloss of wet paint", &wetGloss, 0.01f, 0.f, 2.f, "%.2f");
     ImGui::DragFloat("gloss sharpness", &fluidSpecPower, 1.f, 1.f, 256.f,
                      "%.0f");
     ImGui::DragFloat("gloss strength", &fluidSpecStrength, 0.01f, 0.f, 4.f);

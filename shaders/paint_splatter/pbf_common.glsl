@@ -60,6 +60,8 @@ layout(std140, set = 0, binding = 1) uniform Ubo {
   float mixStrength;  // see mixing.glsl
   int accScale;   // canvas texels per accumulator texel, along one side
   float outlineAt;  // concentration the outline of dry paint is made for
+  float relief;     // height of dry paint per unit of the pigment sum, 0 = flat
+  float rim;        // extra pigment at the edge of dry paint
 }
 u;
 

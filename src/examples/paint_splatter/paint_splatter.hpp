@@ -52,7 +52,8 @@ static_assert(sizeof(GlobalUbo) == 240, "GlobalUbo std140 size");
 //   params1       vec4 -- 96  -- x=ambient y=thicknessBlur(world)
 //   texel         vec4 -- 112 -- xy = 1/width,1/height of the fluid targets
 //   params2       vec4 -- 128 -- opacity per world unit of thickness of
-//                                x=opaque, y=transparent paint, z=opaqueness
+//                                x=opaque, y=transparent paint, z=opaqueness,
+//                                w=gloss of the wet paint
 //                                128+16 = 144
 struct SsfUbo {
   glm::mat4 invProjection{1.f};
@@ -141,10 +142,12 @@ struct ComputeUbo {
   float mixStrength;        // -- 192 -- see mixing.glsl
   int accScale;             // -- 196 -- canvas texels per accumulator texel
   float outlineAt;  // -- 200 -- concentration the dry outline is made for
-  float pad;
-  // -- 208 --
+  float relief;     // -- 204 -- height of dry paint per unit of pigment
+  float rim;        // -- 208 -- extra pigment at the edge of dry paint
+  float pad[3];
+  // -- 224 --
 };
-static_assert(sizeof(ComputeUbo) == 208, "ComputeUbo std140 size");
+static_assert(sizeof(ComputeUbo) == 224, "ComputeUbo std140 size");
 
 // EmitPush: push constant for the emit pass (M5). One dispatch per droplet
 // burst; the host computes baseIndex (append-only live count) so no GPU atomic
@@ -378,6 +381,31 @@ private:
       "default",    "ribbon",   "rosette", "lissajous",
       "filled-box", "overflow", "crown"};
   void applyPreset(Preset preset);
+  // What the paint is made of, on top of any scene. Values are starting points,
+  // found by eye.
+  struct PaintKind {
+    const char* name;
+    float transparency;
+    float concentration;
+    float viscosity;  // < 0: as the scene has it
+    float drying;     // times the speed of the scene
+    float gloss;      // while wet
+    // Part of the poured thickness that is left when it is dry. Water and
+    // thinner evaporate; the oil itself hardens and keeps its volume.
+    float relief;
+    float rim;  // darker edge of the dry paint
+  };
+  static constexpr PaintKind kPaintKinds[] = {
+      {"plain", 0.f, 1.f, -1.f, 1.f, 1.f, 0.f, 0.f},
+      {"watercolor", 0.35f, 0.35f, 0.03f, 1.5f, 1.f, 0.f, 1.f},
+      {"gouache", 0.f, 1.f, 0.2f, 1.5f, 0.35f, 0.f, 0.f},
+      {"acrylic", 0.15f, 1.f, 0.25f, 1.5f, 0.8f, 0.3f, 0.f},
+      {"oil", 0.05f, 1.f, 0.5f, 0.15f, 1.1f, 0.5f, 0.f},
+      {"ink", 0.25f, 1.f, 0.01f, 2.f, 0.8f, 0.f, 0.3f},
+  };
+  void applyPaintKind();
+  int paintKind = 0;
+  float sceneViscosity = 0.05f, sceneDryRate = 0.7f;  // before the kind
   int presetUi = 0;
   // Applied at the start of the next frame. Also at startup without --preset:
   // applyPreset is where the values of the command line take effect.
@@ -567,7 +595,7 @@ private:
   // the canvas is cleared, as the sums cannot be converted.
   int accScale = 1;
   // Values the whole picture depends on, as of the last resolve.
-  glm::vec3 resolvedWith{0.f};
+  std::array<float, 5> resolvedWith{};
   // Canvas accumulation-texture resolution. Allocated once at startup -> a
   // start-time-only setting (no live slider); set via --canvas-res.
   uint32_t kCanvasTexRes = 2048;
@@ -592,6 +620,11 @@ private:
   // scales how much both hide, and lets the liquid filter what is behind it
   // like coloured glass instead of covering it.
   float transparency = 0.f;
+  float relief = 0.f, rim = 0.f;  // of the dry paint, see PaintKind
+  // What a unit of depositStrength, summed over a layer of paint one world unit
+  // thick, adds to a canvas texel.
+  float pigmentSumPerDepth() const;
+  float wetGloss = 1.f;  // reflections of the wet paint, 1 = like water
   float hidingScale() const { return std::exp(-3.5f * transparency); }
   glm::vec4 liquidOpacity() const;  // SsfUbo::params2
   float outlineConcentration() const;

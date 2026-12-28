@@ -11,7 +11,8 @@ layout(set = 0, binding = 2) uniform SsfUbo {
   vec4 params0;   // x specPower y specStrength z thicknessScale w mode
   vec4 params1;   // x ambient y thickness blur
   vec4 texel;     // xy = 1/w,1/h ; z = debug-depth-view flag
-  // Opacity per depth of x opaque and y transparent paint, z = 1 opaque .. 0 clear
+  // Opacity per depth of x opaque and y transparent paint, z = 1 opaque .. 0 clear,
+  // w = gloss
   vec4 params2;
 } ssf;
 layout(set = 0, binding = 3) uniform sampler2D fluidDepthSmooth;
@@ -201,7 +202,8 @@ void main() {
     // paper both leave the colour that resolve.comp gives the dry mark.
     col = mix(mix(behind, body, opacity),
               behind * mix(vec3(1.0), base, opacity), glassy);
-    col = mix(col, refl, fres * film * gloss) + vec3(spec) * film * gloss;
+    float shine = film * gloss * ssf.params2.w;
+    col = mix(col, refl, min(fres * shine, 1.0)) + vec3(spec) * shine;
   }
   outColor = vec4(col, 1.0);
   gl_FragDepth = hwDepth(z);

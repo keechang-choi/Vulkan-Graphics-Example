@@ -54,10 +54,10 @@ void main() {
   ivec2 lo = max(ivec2(floor(center - rad)), ivec2(0));
   ivec2 hi = min(ivec2(floor(center + rad)), size - 1);
 
-  // One texel more on each side: resolve interpolates across it.
+  // Two texels more on each side: resolve interpolates and takes slopes there.
   int tilesPerRow = (canvasSize.x + kTileSize - 1) / kTileSize;
-  ivec2 tLo = max((lo - 1) * u.accScale, ivec2(0)) / kTileSize;
-  ivec2 tHi = min((hi + 2) * u.accScale, canvasSize - 1) / kTileSize;
+  ivec2 tLo = max((lo - 2) * u.accScale, ivec2(0)) / kTileSize;
+  ivec2 tHi = min((hi + 3) * u.accScale, canvasSize - 1) / kTileSize;
   for (int ty = tLo.y; ty <= tHi.y; ty++)
     for (int tx = tLo.x; tx <= tHi.x; tx++)
       atomicOr(tiles[ty * tilesPerRow + tx], kTileDirty);

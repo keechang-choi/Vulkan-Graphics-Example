@@ -36,7 +36,12 @@ layout(set = 0, binding = 15, rgba8) uniform image2D dryCanvas;
 // coverageK turns the amount of paint into opacity (thin layers stay sheer).
 // The sum counts pigment, so watery paint needs a lower contour.
 float coverage(float wS) {
-  return smoothstep(0.02, 0.10, wS / u.outlineAt) * (1.0 - exp(-u.coverageK * wS));
+  float x = wS / u.outlineAt;
+  // Watery paint dries from the edge and carries its pigment there. Not
+  // simulated: just more pigment in a band inside the outline.
+  float band = (x - 0.15) / 0.08;
+  wS += u.rim * u.outlineAt * exp(-band * band);
+  return smoothstep(0.02, 0.10, x) * (1.0 - exp(-u.coverageK * wS));
 }
 
 // Mode-specific wet colour from accumulated quantity `a` (already /scale) and
@@ -63,6 +68,29 @@ vec4 sums(ivec2 texel, ivec2 size) {
   ivec2 b = clamp(ivec2(base) + 1, ivec2(0), last);
   return mix(mix(loadSums(a), loadSums(ivec2(b.x, a.y)), f.x),
              mix(loadSums(ivec2(a.x, b.y)), loadSums(b), f.x), f.y);
+}
+
+// Thick paint stays thick when it dries. The sum of the pigment is its height, so
+// its slope can be lit: x = factor for the colour, y = highlight. The light is
+// that of the liquid at its default, and the view from above, because the result
+// is part of the picture.
+vec2 reliefLight(ivec2 texel, ivec2 size) {
+  const vec3 l = normalize(vec3(0.3, 1.0, -0.4));  // y = up
+  const vec3 h = normalize(l + vec3(0.0, 1.0, 0.0));
+  // As far apart as the accumulator texels, or their interpolation shows.
+  int s = u.accScale;
+  ivec2 last = size - 1;
+  float gx = sums(min(texel + ivec2(s, 0), last), size).a -
+             sums(max(texel - ivec2(s, 0), ivec2(0)), size).a;
+  float gz = sums(min(texel + ivec2(0, s), last), size).a -
+             sums(max(texel - ivec2(0, s), ivec2(0)), size).a;
+  float texelWorld = (u.cmax.x - u.cmin.x) / float(size.x);
+  vec2 slope = vec2(gx, gz) * u.relief /
+               (max(u.densityScale, 1.0) * 2.0 * float(s) * texelWorld);
+  vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
+  float diffuse = clamp(dot(n, l) / l.y, 0.35, 1.3);  // 1 where it is flat
+  float shine = pow(max(dot(n, h), 0.0), 60.0) - pow(h.y, 60.0);
+  return vec2(diffuse, 0.3 * max(shine, 0.0));
 }
 
 void main() {
@@ -119,5 +147,9 @@ void main() {
 
   // Display = remaining wet paint over the dry layer (white paper if untouched).
   vec3 rgb = mix(cDry, cWet, aWet);
+  if (u.relief > 0.0 && aWet > 0.0) {
+    vec2 lit = reliefLight(texel, size);
+    rgb = mix(rgb, rgb * lit.x + lit.y, aWet);
+  }
   imageStore(canvasImg, texel, vec4(clamp(rgb, 0.0, 1.0), 1.0));
 }
