@@ -303,10 +303,15 @@ UI는 Canvas and tub의 `pigment strength`, 명령줄은 `--mix-strength 0.2~1`�
 달라지므로 바꾸면 캔버스를 지운다. 이전의 `mix vividness`는 `darkest pigment`로 이름을 바꿨다.
 원색의 가장 어두운 채널(0.2~0.25)보다 낮은 하한(0.12)이라 기본 팔레트에서는 효과가 없다.
 
-### 확인하지 않은 것
+### 웹과 NVIDIA에서 확인 (RTX 3070 Ti)
 
-- 웹(WebGPU) 빌드: 이 PC에 Emscripten이 없어 빌드하지 못했다. 병합하기 전에 확인해야 한다.
-- NVIDIA GPU에서의 속도와 화면. 아래 "GPU 시간" 표는 이 변경 전의 값이다.
+- **웹 빌드**: `resolve.comp`가 WGSL로 변환되지 않았다. WebGPU는 호출마다 다르게 `return`할 수
+  있는 분기 뒤의 `barrier()`를 허용하지 않는다. `barrier()`를 `PASS` 분기 앞으로 옮겨 고쳤다.
+- **화면**: 프리셋 7개를 데스크톱과 웹에서 200프레임씩(960×540, 고정 timestep) 실행했다. 양쪽 모두
+  오류가 없고, 16/255보다 크게 다른 픽셀은 `filled-box`와 `overflow` 3%, 나머지 0.4% 이하다.
+  웹의 최소 기능 모드(`--features 0`)는 `default`, `crown`, `filled-box`만 확인했고 차이가 없다.
+- **`paint set rate` 1**: `default`와 `crown`에서 데스크톱과 웹의 차이가 위와 같은 수준이다.
+- **속도**: NVIDIA에서의 전후 비교는 아직 재지 않았다. 아래 "GPU 시간" 표는 이 변경 전의 값이다.
 
 ## TODO: 물감의 종류
 

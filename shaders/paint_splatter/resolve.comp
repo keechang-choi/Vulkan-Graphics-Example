@@ -68,6 +68,11 @@ void main() {
   ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
   ivec2 size = imageSize(canvasImg);
   float settle = 1.0 - exp(-u.paintSetRate * u.frameDt);  // 0 when rate 0
+  // Used by PASS 0 only. Up here because WebGPU allows no barrier after a return
+  // that not every invocation takes.
+  uint tile = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+  uint state = tiles[tile];
+  barrier();  // everyone has read it
 
   if (PASS == 1u) {
     ivec2 acc = size / u.accScale;
@@ -85,9 +90,6 @@ void main() {
 
   // Most of the canvas has not changed since the last frame. Settling paint
   // changes wherever there is any.
-  uint tile = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-  uint state = tiles[tile];
-  barrier();  // everyone has read it
   if (gl_LocalInvocationIndex == 0u && (state & kTileDirty) != 0u)
     tiles[tile] = kTilePainted;
   if ((state & kTileDirty) == 0u && (settle == 0.0 || state == 0u)) return;
