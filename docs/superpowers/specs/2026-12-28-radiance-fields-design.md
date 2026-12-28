@@ -30,6 +30,22 @@ them.
 - Samples: evenly with a random shift, and with step 2 fewer in empty space. The
   second network of NeRF for finding better samples is explained, not built.
 
+### Coarse first, then finer
+
+Gaussians are drawn anew for every view in a few milliseconds (3.5 ms for 560,000
+in `gaussian_splatting`). A network that is asked at many places of every ray is
+not that fast, so the viewer of steps 1 and 2 works as an offline renderer does:
+
+- while the camera moves: one ray for 8 x 8 or 4 x 4 pixels, chosen so that a
+  frame stays within a budget (`--budget`, in ms)
+- when it rests: the missing pixels, coarse to fine, then more samples for each
+  ray, averaged over frames
+- shown: time until the first picture, until all pixels, and the error over time
+
+Training goes from coarse to fine too: small pictures first, then larger ones. It
+is measured whether that helps. In step 3 the counterpart is the stochastic
+method of `gaussian_splatting`: one frame is rough, a resting camera refines it.
+
 ## Part B: Gaussians (step 3)
 
 - Pictures are drawn in tiles of 16 x 16 pixels by a compute shader, because the

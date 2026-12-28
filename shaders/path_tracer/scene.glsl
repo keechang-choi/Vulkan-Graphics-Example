@@ -59,7 +59,7 @@ layout(std140, set = 0, binding = 2) uniform FrameUbo {
   uvec4 mode;           // integrator, view, light strategy, largest number of bounces
   uvec4 flags;          // importance sampling, Russian roulette, antialiasing, max. brightness
   uvec4 environmentSize;// of the importance table
-  uvec4 repair;         // energy of rough metal, clear shadows of glass, longest history, unused
+  uvec4 repair;         // energy of rough metal, clear shadows of glass, longest history, sky not visible
   // Only for real time
   mat4 previousViewProjection;
   vec4 previousCamera;

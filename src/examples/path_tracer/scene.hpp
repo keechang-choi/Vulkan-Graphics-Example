@@ -81,7 +81,7 @@ private:
 
   void createCornellBox();
   void createSpheres();
-  void createModels();
+  void createModels(bool onTable);
   void createLightTest();
   void createGlass();
   void createFurnace();

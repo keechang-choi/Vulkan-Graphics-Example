@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 
@@ -118,6 +119,14 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--seed", opts.seed, "Other random numbers");
   app.add_option("--output", opts.output,
                  "At the end, write <name>.png and <name>.hdr");
+  app.add_flag("--black-sky", opts.blackSky,
+               "The sky gives light, but is black in the picture");
+  app.add_option("--photos", opts.photos,
+                 "Writes pictures from all around and their cameras to this "
+                 "directory, for radiance_fields. Together with --headless");
+  app.add_option("--photo-count", opts.photoCount,
+                 "Every ninth one is for testing")
+      ->check(CLI::Range(1, 1000));
   app.add_option("--show-paths", opts.showPaths,
                  "Show the paths of a pixel: x y")
       ->expected(2);
@@ -131,8 +140,18 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
     opts = *options;
     return;
   }
+  if (!opts.photos.empty()) opts.step = static_cast<int>(Step::kOffline);
   opts.settings = settingsOf(static_cast<Step>(opts.step));
   StepSettings& s = opts.settings;
+  if (!opts.photos.empty()) {
+    s.scene = "table";
+    s.aperture = 0.f;
+    s.targetSamples = 512;
+    s.clearShadows = s.energy = true;
+    s.maxBrightness = 20;
+    opts.blackSky = true;
+    opts.samplesPerFrame = std::max(opts.samplesPerFrame, 16);
+  }
   if (!opts.scene.empty()) s.scene = opts.scene;
   s.strategy = opts.strategy.value_or(s.strategy);
   s.bounces = opts.bounces.value_or(s.bounces);
@@ -149,6 +168,11 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   // Without a window, run until the picture is finished.
   if (headless && opts.targetSamples && *opts.targetSamples > 0 && !maxFrames)
     maxFrames = (*opts.targetSamples - 1) / opts.samplesPerFrame + 1;
+  if (!opts.photos.empty()) {
+    s.targetSamples = std::max(s.targetSamples, 1);
+    maxFrames = static_cast<uint32_t>(
+        opts.photoCount * ((s.targetSamples - 1) / opts.samplesPerFrame + 1));
+  }
 }
 
 void VgeExample::initVulkan() { VgeBase::initVulkan(); }
@@ -220,6 +244,7 @@ void VgeExample::prepare() {
                                       kTimestamps * MAX_CONCURRENT_FRAMES));
   orbitAngle = opts.orbitFrom;
   if (opts.orbitFrom != 0.f) moveCamera();
+  if (!opts.photos.empty()) placePhotoCamera();
   createDescriptors();
   createRayTracingPipeline();
   createShaderBindingTable();
@@ -508,6 +533,43 @@ void VgeExample::moveCamera() {
   viewerTransform.rotation = camera.getRotationYXZ();
 }
 
+// Evenly over the part of a sphere that is above the table: Fibonacci's spiral
+void VgeExample::placePhotoCamera() {
+  constexpr float kDistance = 6.6f, kLow = 0.12f, kHigh = 0.96f;
+  const float height = kLow + (kHigh - kLow) *
+                                  (static_cast<float>(photo) + 0.5f) /
+                                  static_cast<float>(opts.photoCount);
+  const float angle = 2.3999632f * static_cast<float>(photo);
+  const float r = std::sqrt(1.f - height * height);
+  const glm::vec3 target{0.f, -0.55f, 0.f};  // up is -y
+  camera.setViewTarget(
+      target + kDistance *
+                   glm::vec3{r * std::cos(angle), -height, r * std::sin(angle)},
+      target);
+  viewerTransform.translation = camera.getPosition();
+  viewerTransform.rotation = camera.getRotationYXZ();
+}
+
+void VgeExample::nextPhoto() {
+  const std::string name = std::to_string(1000 + photo).substr(1);
+  savePicture(opts.photos + "/" + name, false);
+  std::ofstream file(opts.photos + "/cameras.txt",
+                     photo == 0 ? std::ios::trunc : std::ios::app);
+  if (photo == 0) {
+    file << "# name use tan(half the angle of view), x and y; then the camera "
+            "to the world, 3 x 4 by rows.\n# A pixel at -1 to 1, y down, looks "
+            "along (x tan, y tan, 1).\n";
+  }
+  const glm::mat4 view = camera.getInverseView();
+  file << name << ".png " << (photo % 9 == 4 ? "test" : "train") << " "
+       << ubo.lens.x << " " << ubo.lens.y;
+  for (int row = 0; row < 3; row++)
+    for (int column = 0; column < 4; column++) file << " " << view[column][row];
+  file << "\n";
+  photo++;
+  if (photo < opts.photoCount) placePhotoCamera();
+}
+
 void VgeExample::updateUniforms() {
   const StepSettings& s = opts.settings;
   ubo.inverseView = camera.getInverseView();
@@ -518,7 +580,7 @@ void VgeExample::updateUniforms() {
                 s.integrator == 3 ? s.aperture : 0.f, opts.focusDistance);
   ubo.environment = glm::vec4(scene->hasSky ? opts.skyIntensity : 0.f,
                               opts.skyRotation, 0.f, 0.f);
-  ubo.repair = glm::uvec4(s.energy, s.clearShadows, s.history, 0);
+  ubo.repair = glm::uvec4(s.energy, s.clearShadows, s.history, opts.blackSky);
   if (!scene->hasSky) ubo.environment.x = 0.f;
   if (scene->whiteSky) ubo.environment.x = 1.f;
   if (s.realtime) ubo.lens.z = 0.f;  // everything is sharp
@@ -605,6 +667,9 @@ void VgeExample::render() {
                *waitFences[currentFrameIndex]);
   submitFrame();
   samples += samplesThisFrame;
+  if (!opts.photos.empty() && photo < opts.photoCount &&
+      samples >= static_cast<uint32_t>(opts.settings.targetSamples))
+    nextPhoto();
 }
 
 void VgeExample::readTimes() {
@@ -740,7 +805,7 @@ void VgeExample::recordCommands() {
 
 // Reads the picture back: as it is on the screen, and with the real
 // brightness values.
-void VgeExample::savePicture(const std::string& path) {
+void VgeExample::savePicture(const std::string& path, bool withLight) {
   device.waitIdle();
   const vk::Extent2D extent = swapChainData->swapChainExtent;
   const size_t count = size_t{extent.width} * extent.height;
@@ -791,9 +856,10 @@ void VgeExample::savePicture(const std::string& path) {
   const int w = static_cast<int>(extent.width);
   const int h = static_cast<int>(extent.height);
   if (!stbi_write_png((path + ".png").c_str(), w, h, 3, screen.data(), 3 * w) ||
-      !stbi_write_hdr((path + ".hdr").c_str(), w, h, 3, &light[0].x))
+      (withLight &&
+       !stbi_write_hdr((path + ".hdr").c_str(), w, h, 3, &light[0].x)))
     throw std::runtime_error("failed to write " + path);
-  message = "saved " + path + ".png and .hdr";
+  message = "saved " + path + (withLight ? ".png and .hdr" : ".png");
   std::cout << message << ", " << samples << " samples per pixel" << std::endl;
 }
 

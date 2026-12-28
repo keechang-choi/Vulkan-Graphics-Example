@@ -50,8 +50,8 @@ const glm::vec3 kGold{1.f, 0.77f, 0.34f};
 }  // namespace
 
 const std::vector<std::string>& Scene::names() {
-  static const std::vector<std::string> names{"cornell", "spheres", "models",
-                                              "lights",  "glass",   "furnace"};
+  static const std::vector<std::string> names{
+      "cornell", "spheres", "models", "lights", "glass", "furnace", "table"};
   return names;
 }
 
@@ -69,7 +69,9 @@ Scene::Scene(const vk::raii::PhysicalDevice& physicalDevice,
   if (name == "spheres")
     createSpheres();
   else if (name == "models")
-    createModels();
+    createModels(false);
+  else if (name == "table")
+    createModels(true);
   else if (name == "lights")
     createLightTest();
   else if (name == "glass")
@@ -128,11 +130,19 @@ void Scene::createSpheres() {
   }
 }
 
-void Scene::createModels() {
+// On a table the scene ends somewhere: radiance_fields learns it from pictures.
+void Scene::createModels(bool onTable) {
   camera = {{0.6f, 1.75f, -5.6f}, {0.f, 0.85f, 0.f}, 32.f, 5.2f};
   hasSky = true;
-  addObject(addQuad({-40.f, 0.f, -40.f}, {0.f, 0.f, 80.f}, {80.f, 0.f, 0.f}),
-            plastic({0.42f, 0.38f, 0.34f}, 0.45f));
+  const SceneMaterial ground = plastic({0.42f, 0.38f, 0.34f}, 0.45f);
+  if (onTable) {
+    addObject(
+        addBox(), ground,
+        glm::scale(place({0.f, -0.1f, 0.f}, 1.f), glm::vec3{2.7f, 0.1f, 2.f}));
+  } else {
+    addObject(addQuad({-40.f, 0.f, -40.f}, {0.f, 0.f, 80.f}, {80.f, 0.f, 0.f}),
+              ground);
+  }
   SceneMaterial shining;
   shining.emission = glm::vec4(3.f, 3.f, 3.f, 1.5f);
   // It lies on its side in the file.

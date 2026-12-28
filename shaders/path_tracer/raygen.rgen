@@ -284,6 +284,7 @@ vec3 tracePath(vec3 origin, vec3 direction) {
                      : powerHeuristic(bsdfPdf, environmentPdf(direction));
       }
       if (counted && chosen && frame.repair.y == 1) weight = 0.0;
+      if (depth == 0 && frame.repair.w == 1) weight = 0.0;
       if (weight > 0.0) light += throughput * background(direction) * weight;
       if (looking) {
         first.direct = light;

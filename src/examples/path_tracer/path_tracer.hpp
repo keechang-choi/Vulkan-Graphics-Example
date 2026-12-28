@@ -64,7 +64,10 @@ struct Options {
   float orbit = 0.f;   // degrees per second around the target
   float orbitFrom = 0.f;
   float focusDistance = 0.f;
-  std::string output;  // written at the end, without the extension
+  std::string output;     // written at the end, without the extension
+  bool blackSky = false;  // still a light, but not visible itself
+  std::string photos;     // directory for pictures from all around
+  int photoCount = 72;
 
   // Only from the command line
   std::string scene;
@@ -140,7 +143,9 @@ private:
   void updateUniforms();
   void recordCommands();
   void tracePathsOfPixel();
-  void savePicture(const std::string& path);
+  void savePicture(const std::string& path, bool withLight = true);
+  void placePhotoCamera();
+  void nextPhoto();
 
   std::unique_ptr<Scene> scene;
   std::unique_ptr<Environment> environment;
@@ -182,7 +187,8 @@ private:
 
   FrameUbo ubo;
   FrameUbo lastUbo;
-  uint32_t samples = 0;           // in the picture
+  uint32_t samples = 0;  // in the picture
+  int photo = 0;
   uint32_t samplesThisFrame = 0;  // 0: the picture is finished
   float renderSeconds = 0.f;
   float orbitAngle = 0.f;
