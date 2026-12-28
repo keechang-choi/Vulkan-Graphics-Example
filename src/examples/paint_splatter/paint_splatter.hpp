@@ -377,7 +377,9 @@ private:
       "filled-box", "overflow", "crown"};
   void applyPreset(Preset preset);
   int presetUi = 0;
-  int pendingPreset = -1;    // applied at the start of the next frame
+  // Applied at the start of the next frame. Also at startup without --preset:
+  // applyPreset is where the values of the command line take effect.
+  int pendingPreset = 0;
   void restartSimulation();  // waitIdle + reseed + reset sync bootstrap
   void createParticlePipeline();
   void createFluidDepthPipeline();
