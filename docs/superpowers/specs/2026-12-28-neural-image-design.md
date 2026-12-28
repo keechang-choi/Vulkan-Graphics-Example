@@ -54,7 +54,8 @@ one generated derivative, `bwd_diff(loss)`. The models differ only in
 4. `evaluate`: all pixels, to the picture that is shown
 
 Parameters, gradients and the two moments of Adam are plain storage buffers.
-The window shows target and result with the existing `PictureCompare`; the UI
+The window shows the target and all results side by side (changed while building:
+`PictureCompare` only knows two pictures); the UI
 has method, pause, steps per frame, learning rate and size.
 
 ## Checks

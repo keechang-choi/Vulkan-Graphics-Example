@@ -207,3 +207,8 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - SSAA, MSAA, alpha to coverage, FXAA, SMAA-like, TAA and filtering in the shader, compared with 64 samples per pixel
 - magnifying glass, split view, error, flicker, GPU time and memory
 - docs: [16_antialiasing.md](docs/16_antialiasing.md)
+
+### [neural_image](src/examples/neural_image)
+- one picture learned in four ways with the same number of bytes: a network of the coordinates, the same with waves, feature grids, 2D Gaussians
+- trained in compute shaders with the automatic differentiation of Slang, without Python; needs `slangc` and float atomics
+- docs: [17_neural_image.md](docs/17_neural_image.md)

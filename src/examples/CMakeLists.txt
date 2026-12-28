@@ -5,11 +5,18 @@ include(Slang)
 file(GLOB CHILDREN CONFIGURE_DEPENDS
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/*")
 
-# WebGPU has neither command buffers of other threads nor rays.
-set(VGE_DESKTOP_ONLY multithreading path_tracer)
+# WebGPU has neither command buffers of other threads, nor rays, nor atomic
+# floats.
+set(VGE_DESKTOP_ONLY multithreading path_tracer neural_image)
+# Their shaders need the automatic differentiation of Slang.
+set(VGE_NEEDS_SLANG neural_image)
 
 foreach(EXAMPLE IN LISTS CHILDREN)
   if(EMSCRIPTEN AND EXAMPLE IN_LIST VGE_DESKTOP_ONLY)
+    continue()
+  endif()
+  if(NOT VGE_SLANGC AND EXAMPLE IN_LIST VGE_NEEDS_SLANG)
+    message(STATUS "Example: ${EXAMPLE} skipped, it needs slangc")
     continue()
   endif()
   if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE}/${EXAMPLE}.cpp")

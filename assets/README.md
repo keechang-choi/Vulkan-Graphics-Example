@@ -23,3 +23,5 @@
    - https://freepbr.com/product/pirate-gold-pbr/
 8. hdr
    - https://polyhaven.com/a/tree_lined_driveway
+9. neural_image_target.png
+   - rendered with the example path_tracer; shows the damaged helmet, so its license (CC-by-NC) holds here too

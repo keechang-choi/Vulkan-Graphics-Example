@@ -23,8 +23,9 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 14 | [portals](../src/examples/portals) | 스텐실 거울·유리창·포탈, 재귀, 광선과 비교 | [14_portals.md](14_portals.md) |
 | 15 | [oit](../src/examples/oit) | 순서에 상관없는 투명 여덟 가지: peeling, linked list, weighted, moments, stochastic, 광선 | [15_oit.md](15_oit.md) |
 | 16 | [antialiasing](../src/examples/antialiasing) | SSAA, MSAA, 알파 투 커버리지, FXAA, SMAA 방식, TAA, 셰이더 거르기의 결과와 비용 비교 | [16_antialiasing.md](16_antialiasing.md) |
+| 17 | [neural_image](../src/examples/neural_image) | 이미지 한 장을 신경망, 특징 격자, 2D 가우시안으로 학습하기. Slang 자동 미분 | [17_neural_image.md](17_neural_image.md) |
 
-11~16은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11과 13은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
+11~17은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11, 13, 17은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
 
 ## 공통 기반 구조 (`src/base/`)
 
@@ -66,6 +67,8 @@ portals (독립적 렌더링 기법: 스텐실 + ray query)
 
 oit (투명한 것의 순서)
   └─► antialiasing (픽셀을 덮은 비율: 확률적 투명 = 알파 투 커버리지, path tracer의 TAA)
+
+neural_image (뉴럴 렌더링의 첫 단계: 표현과 미분. 목표 그림은 path_tracer가 만든다)
 
 multithreading (독립적 — 스레드와 동기화)
 ```
