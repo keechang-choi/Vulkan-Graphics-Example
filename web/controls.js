@@ -92,9 +92,10 @@ export const SCENES = {
     ["sunset", "--preset mixed --time 17.6 --sun-speed 0.6"],
     ["sunrise", "--preset fair --time 5.4 --yaw 180 --sun-speed 0.6"],
     ["halo and sundogs", "--preset halo --time 16.6 --wander 0 --sun-speed 0.2"],
-    ["rainbow", "--preset storm --time 17.6 --yaw 180 --fov 90 --cloud-time 26000 --wander 0 --sun-speed 0.2 --cloud-speed 5"],
+    ["rainbow", "--preset storm --time 17.6 --yaw 180 --fov 90 --cloud-time 44000 --wander 0 --sun-speed 0.2 --cloud-speed 5"],
     ["lens clouds", "--preset lens --time 17 --wander 0 --sun-speed 0.4"],
     ["airplane and its trail", "--preset wisps --show plane"],
+    ["hole in the clouds", "--preset mackerel --show hole --time 14 --yaw 0 --pitch 42 --cloud-time 9000 --wander 0 --sun-speed 0.2"],
     ["fog in the valleys", "--preset clear --time 5.9 --wander 0 --sun-speed 0.4"],
     ["whole sky in a circle", "--dome"],
     ...["clear", "wisps", "mackerel", "overcast", "rain", "breaking", "storm"]

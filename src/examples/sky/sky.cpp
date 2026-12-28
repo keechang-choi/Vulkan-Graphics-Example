@@ -825,7 +825,7 @@ void VgeExample::updateFrame() {
   for (size_t i = 0; i < gusts.size(); i++)
     ubo.gusts[i] = glm::vec4(gusts[i].at, gusts[i].way);
   ubo.gustCount.x = static_cast<float>(gusts.size());
-  ubo.waves = {state.streets, state.waves, state.asperitas, state.mamma};
+  ubo.waves = {state.streets, state.waves, state.asperitas, 0.f};
   const float morning = opts.hour < 12.f
                             ? glm::smoothstep(-14.f, -5.f, degrees) *
                                   (1.f - glm::smoothstep(8.f, 22.f, degrees))

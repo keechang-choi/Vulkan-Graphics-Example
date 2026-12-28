@@ -199,7 +199,7 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   float virga = 0.0;
   float fall = -part * frame.mid.y;
   float wet = frame.rare.x * smoothstep(0.52, 0.66, textureLod(shapeNoise, vec3(q.x, 0.3, q.z) / 47.0 + 0.27, 0.0).a);
-  wet = max(wet * smoothstep(0.2, 0.7, map.x), 1.4 * hole * saturate(1.0 - 1.6 * length(q.xz - frame.hole.xy) / frame.hole.z));
+  wet = max(wet * smoothstep(0.2, 0.7, map.x), 1.1 * hole * smoothstep(0.25, 0.6, map.x) * saturate(1.0 - 1.6 * length(q.xz - frame.hole.xy) / frame.hole.z));
   if (wet > 0.0 && fall > -0.4 * frame.mid.y && fall < 1.5) {
     // Slower wind below: the streaks stay behind and bend.
     float down = max(fall, 0.0);
@@ -212,11 +212,6 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
     NOTE(isVirga, virga);
   }
   map.x *= 1.0 - hole;
-  if (frame.waves.w > 0.0 && part < 1.0) {
-    // Mamma: pouches of cold air sink out of the base.
-    float pouch = textureLod(shapeNoise, vec3(q.x, h * 0.25 + frame.shear.w * 2e-4, q.z) / 5.3 + 0.33, 0.0).b;
-    part += frame.waves.w * 0.42 * smoothstep(0.35, 0.8, pouch) * smoothstep(0.7, 0.0, part);
-  }
   if (part <= 0.0 || part >= 1.0) return lens + virga;
   vec3 at = (q - vec3(0.0, frame.shear.w * 0.0005, 0.0)) / 3.6;
   float heap = 0.0, sheet = 0.0;
@@ -247,7 +242,6 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
     sheet = saturate(map.x * flat1 * (bands * 2.6 - 0.75)) * 0.4;
   }
   float both = mix(sheet, heap, map.y);
-  if (frame.waves.w > 0.0) both = mix(both, saturate(both * 2.4), frame.waves.w);
   NOTE(isMidHeap, kMidDense * heap * map.y);
   NOTE(isMidSheet, kMidDense * sheet * (1.0 - map.y));
   inside = max(inside, both);

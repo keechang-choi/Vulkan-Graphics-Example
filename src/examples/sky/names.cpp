@@ -192,8 +192,7 @@ std::vector<Name> identify(const glm::vec3& d, const FrameUbo& f,
   else if (c.waves > 0.55f)
     middle = with(middle, {"undulatus", "파도구름"});
   cloud(a.middle.x, middle);
-  cloud(a.middle.y, c.mamma > 0.35f ? with(kAltostratus, {"mamma", "유방구름"})
-                                    : kAltostratus);
+  cloud(a.middle.y, kAltostratus);
   if (a.middle.w > 0.03f) add(2.5f, {"Virga", "꼬리구름"});
   if (f.hole.w > 0.3f) {
     const float far = (f.mid.x + 1.5f - 0.3f) / d.y;

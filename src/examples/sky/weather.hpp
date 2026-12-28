@@ -47,7 +47,7 @@ struct Clouds {
   float highBase, highThickness, fibers, veil, ripples;
   float flatCrystals;
   // Varieties and rare guests
-  float lenses, streets, waves, asperitas, mamma, virga, nets;
+  float lenses, streets, waves, asperitas, virga, nets;
   float calm;  // nights without wind: fog in the valleys
   // How much the low, middle and high clouds stand out, 0 to 1
   float mainLow, mainMid, mainHigh;

@@ -67,9 +67,9 @@ vec3 flatCrystals(vec3 d) {
     vec3 past = side - least;
     vec3 tail = smoothstep(vec3(-0.012), vec3(0.008), past) * exp(-max(past, vec3(0.0)) * 22.0);
     float level = (up - sunUp) / 0.016;
-    light += tail * exp(-0.5 * level * level) * 7.0;
+    light += tail * exp(-0.5 * level * level) * 4.5;
     // Mirrored by upright faces: white, all around the horizon
-    light += 0.16 * exp(-0.5 * level * level) * smoothstep(0.1, 0.5, side);
+    light += 0.05 * exp(-0.5 * level * level) * smoothstep(0.1, 0.5, side);
     // Mirrored by the nearly level faces while the sun is low
     float wide = side * cosUp / 0.011, far = abs(up - sunUp);
     light += 2.2 * exp(-0.5 * wide * wide) * exp(-far / 0.10) * smoothstep(0.22, 0.03, sunUp);
@@ -106,7 +106,7 @@ vec3 flatCrystals(vec3 d) {
 vec3 iridescence(float away, float size) {
   float x = away * mix(16.0, 44.0, size);
   vec3 bands = 0.5 + 0.5 * cos(2.0 * PI * (x * vec3(0.80, 0.98, 1.22) - vec3(0.0, 0.05, 0.1)));
-  return mix(vec3(1.0), bands * 1.9, 0.75 * smoothstep(0.03, 0.09, away) * smoothstep(0.55, 0.2, away));
+  return mix(vec3(1.0), bands * 1.9, 0.55 * smoothstep(0.08, 0.17, away) * smoothstep(0.55, 0.2, away));
 }
 
 void main() {

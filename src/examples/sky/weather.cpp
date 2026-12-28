@@ -123,8 +123,7 @@ Clouds cloudsOf(const Weather& w) {
   c.waves = smooth(0.25f, 0.7f, w.shear) * smooth(0.95f, 0.6f, w.instability);
   c.asperitas =
       c.sheet * smooth(4.f, 7.f, w.wind) * smooth(1.4f, 0.9f, c.sheetThickness);
-  // Under the wide roof of a storm the middle clouds are a sheet with pouches.
-  c.mamma = c.towers;
+  // Under the wide roof of a storm the middle clouds are a sheet.
   c.midHeaps *= 1.f - 0.65f * c.towers;
   c.virga = smooth(0.35f, 0.6f, mid) * smooth(0.98f, 0.7f, low);
   c.nets = c.midHeaps * smooth(1008.f, 1016.f, w.pressure);

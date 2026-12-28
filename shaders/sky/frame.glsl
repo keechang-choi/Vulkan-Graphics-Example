@@ -25,7 +25,7 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 gusts[6];      // wind of the mouse: middle, way. In units of the height
                       //   over the viewer, so that it fits to all layers
   vec4 gustCount;     // x: how many
-  vec4 waves;         // streets, waves of the middle clouds, of the sheet, pouches
+  vec4 waves;         // streets, waves of the middle clouds, of the sheet
   vec4 rare;          // virga, lenses, nets, fog in the valleys
   vec4 hole;          // in the middle clouds: place in moving air, radius, amount
   vec4 plane;         // place of an airplane, its direction
