@@ -72,6 +72,17 @@ export const SCENES = {
     ["hair: sorted | exact", "--scene hair --step 2 --show 2"],
     ["hair: moments | exact", "--scene hair --step 6 --show 2"],
   ],
+  gaussian_splatting: [
+    ["5 sorted by the GPU", "--step 5"],
+    ["1 centers", "--step 1"],
+    ["2 solid ellipses", "--step 2"],
+    ["3 not sorted | sorted", "--step 3 --compare 5 --show 2"],
+    ["6 stochastic | sorted", "--step 6 --compare 5 --show 2"],
+    ["12 bits of the depth | 28", "--step 5 --sort-bits 12 --compare 4 --show 2"],
+    ["small ones", "--step 5 --scale 0.4"],
+    ["gold ball, turning", "--scene ball --orbit 30"],
+    ["gold ball without harmonics", "--scene ball --orbit 30 --degree 0"],
+  ],
   antialiasing: [
     ["1 none | 64 samples", "--step 1 --show 2 --lens 0.35 0.45"],
     ["2 SSAA | 64 samples", "--step 2 --show 2 --lens 0.35 0.45"],

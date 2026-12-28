@@ -212,3 +212,9 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - one picture learned in four ways with the same number of bytes: a network of the coordinates, the same with waves, feature grids, 2D Gaussians
 - trained in compute shaders with the automatic differentiation of Slang, without Python; needs `slangc` and float atomics
 - docs: [17_neural_image.md](docs/17_neural_image.md)
+
+### [gaussian_splatting](src/examples/gaussian_splatting)
+- viewer for 3D Gaussians, from trained `.ply` files or made from the models of this repository
+- the same scene in six ways: centers, solid ellipses, unsorted, sorted by the CPU, sorted by the GPU (radix sort), stochastic
+- colors that depend on the direction (spherical harmonics), and what blur does to small Gaussians
+- docs: [18_gaussian_splatting.md](docs/18_gaussian_splatting.md)

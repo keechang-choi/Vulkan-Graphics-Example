@@ -36,6 +36,7 @@ set(VGE_ASSETS_soap_bubble ${HELMET} ${GOLD} ${SHIP} ${APPLE} ${HDR}
 set(VGE_ASSETS_portals ${FOX})
 set(VGE_ASSETS_oit ${FOX})
 set(VGE_ASSETS_antialiasing ${FOX})
+set(VGE_ASSETS_gaussian_splatting ${FOX} ${APPLE} ${HELMET})
 set(VGE_ASSETS_fur ${FOX} ${APPLE} ${SHIP} ${HELMET} ${HDR}
   models/sphere/smooth_sphere.gltf models/sphere/smooth_sphere.bin)
 
@@ -56,6 +57,7 @@ set(VGE_SHADERS_soap_bubble common)
 set(VGE_SHADERS_fur common)
 set(VGE_SHADERS_oit common)
 set(VGE_SHADERS_antialiasing common)
+set(VGE_SHADERS_gaussian_splatting common)
 
 find_program(VGE_TINT tint HINTS "$ENV{VGE_TINT_DIR}" "${VGE_TINT_DIR}"
   NO_CMAKE_FIND_ROOT_PATH)

@@ -1,0 +1,124 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "splat.glsl"
+// Every 3D Gaussian becomes a 2D one: Zwicker et al. 2001 (EWA splatting),
+// Kerbl et al. 2023
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Gaussians { Gaussian gaussians[]; };
+// 16 colors for each, as 48 half floats
+layout(std430, set = 0, binding = 2) readonly buffer Harmonics { uint harmonics[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer Splats { Splat splats[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Keys { uint keys[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer Values { uint values[]; };
+layout(std430, set = 0, binding = 6) buffer Draw {
+  uint vertexCount;
+  uint instanceCount;
+  uint firstVertex;
+  uint firstInstance;
+} draw;
+
+const float NEAR = 0.05;
+const float FAR = 10000.0;
+const uint LAST = (1u << 28) - 1u;
+
+mat3 matrixOf(vec4 q) {
+  vec3 a = 2.0 * q.xyz * q.xyz;
+  float xy = 2.0 * q.x * q.y, xz = 2.0 * q.x * q.z, yz = 2.0 * q.y * q.z;
+  vec3 w = 2.0 * q.w * q.xyz;
+  return mat3(1.0 - a.y - a.z, xy + w.z, xz - w.y,  //
+              xy - w.z, 1.0 - a.x - a.z, yz + w.x,  //
+              xz + w.y, yz - w.x, 1.0 - a.x - a.y);
+}
+
+vec3 coefficient(uint gaussian, uint i) {
+  vec3 c;
+  for (uint k = 0u; k < 3u; k++) {
+    uint at = i * 3u + k;
+    vec2 two = unpackHalf2x16(harmonics[gaussian * 24u + at / 2u]);
+    c[k] = at % 2u == 0u ? two.x : two.y;
+  }
+  return c;
+}
+
+// Real spherical harmonics in the order and with the signs of 3DGS files.
+// cloud.cpp has the same.
+vec3 colorOf(uint gaussian, vec3 d) {
+  float basis[16];
+  basis[0] = 0.28209479;
+  basis[1] = -0.48860251 * d.y;
+  basis[2] = 0.48860251 * d.z;
+  basis[3] = -0.48860251 * d.x;
+  float xx = d.x * d.x, yy = d.y * d.y, zz = d.z * d.z;
+  basis[4] = 1.0925484 * d.x * d.y;
+  basis[5] = -1.0925484 * d.y * d.z;
+  basis[6] = 0.31539157 * (2.0 * zz - xx - yy);
+  basis[7] = -1.0925484 * d.x * d.z;
+  basis[8] = 0.54627422 * (xx - yy);
+  basis[9] = -0.59004359 * d.y * (3.0 * xx - yy);
+  basis[10] = 2.8906114 * d.x * d.y * d.z;
+  basis[11] = -0.45702648 * d.y * (4.0 * zz - xx - yy);
+  basis[12] = 0.37317633 * d.z * (2.0 * zz - 3.0 * xx - 3.0 * yy);
+  basis[13] = -0.45702648 * d.x * (4.0 * zz - xx - yy);
+  basis[14] = 1.4453057 * d.z * (xx - yy);
+  basis[15] = -0.59004359 * d.x * (xx - 3.0 * yy);
+  vec3 color = vec3(0.5);
+  uint used = uint((frame.degree + 1) * (frame.degree + 1));
+  for (uint i = 0u; i < used; i++) color += basis[i] * coefficient(gaussian, i);
+  return max(color, 0.0);
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= frame.count) return;
+  Gaussian g = gaussians[i];
+  splats[i].center = vec4(2.0, 2.0, 2.0, 0.0);
+  keys[i] = LAST >> frame.keyShift;  // behind all that are visible
+  values[i] = i;
+
+  vec3 p = (frame.view * vec4(g.position.xyz, 1.0)).xyz;
+  if (p.z < NEAR || g.position.w < 1.0 / 255.0) return;
+  vec4 clip = frame.projection * vec4(p, 1.0);
+  vec2 center = clip.xy / clip.w;
+
+  // Covariance in space: rotated and stretched unit ball
+  mat3 m = mat3(frame.view) * matrixOf(g.rotation);
+  vec3 s = g.scale.xyz * frame.scale;
+  m = mat3(m[0] * s.x, m[1] * s.y, m[2] * s.z);  // covariance = m m^T
+  // Perspective is not linear. Close to the center it is almost the linear
+  // function J, its derivative, here in pixels.
+  vec2 focal = vec2(frame.projection[0][0], frame.projection[1][1]) * 0.5 * frame.size.xy;
+  vec3 jx = vec3(focal.x / p.z, 0.0, -focal.x * p.x / (p.z * p.z)) * m;
+  vec3 jy = vec3(0.0, focal.y / p.z, -focal.y * p.y / (p.z * p.z)) * m;
+  float a = dot(jx, jx), b = dot(jx, jy), c = dot(jy, jy);  // J m (J m)^T
+  float opacity = g.position.w;
+  if (frame.points == 1) {
+    a = c = 1.0;
+    b = 0.0;
+    opacity = 1.0;
+  } else {
+    // At least about a pixel wide, or small ones would be missed
+    float before = max(a * c - b * b, 0.0);
+    a += frame.blur;
+    c += frame.blur;
+    if (frame.keepLight == 1) opacity *= sqrt(before / (a * c - b * b));
+  }
+
+  // Axes of the ellipse: eigenvectors, as long as the roots of the eigenvalues
+  float middle = 0.5 * (a + c), radius = length(vec2(0.5 * (a - c), b));
+  float large = middle + radius, small = max(middle - radius, 1e-6);
+  vec2 axis = abs(b) > 1e-6 ? normalize(vec2(b, large - a))
+                            : (a >= c ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+  vec2 toNdc = 2.0 * frame.size.zw;
+  vec4 axes = vec4(axis * sqrt(large), vec2(-axis.y, axis.x) * sqrt(small)) * toNdc.xyxy;
+  vec2 reach = EXTENT * sqrt(axes.xy * axes.xy + axes.zw * axes.zw);
+  if (any(greaterThan(abs(center) - reach, vec2(1.0)))) return;
+
+  vec3 direction = normalize(g.position.xyz - frame.eye.xyz);
+  splats[i].center = vec4(center, clip.z / clip.w, 1.0);
+  splats[i].axes = axes;
+  splats[i].color = vec4(colorOf(i, direction), opacity);
+  // The bits of positive floats have the same order as the floats. The
+  // farthest one comes first.
+  keys[i] = (floatBitsToUint(FAR) - floatBitsToUint(min(p.z, FAR))) >> frame.keyShift;
+  atomicAdd(draw.instanceCount, 1u);
+}

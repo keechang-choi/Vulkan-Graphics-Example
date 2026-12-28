@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+
+shared uint sums[BLOCK];
+
+void main() {
+  uint i = gl_LocalInvocationIndex, at = gl_GlobalInvocationID.x;
+  // Each number moves one place on, so that the sums are of those before.
+  uint value = at < pass.count ? counters[pass.level + at] : 0u;
+  if (i + 1u < BLOCK) sums[i + 1u] = value;
+  if (i == 0u) sums[0] = pass.parent == 0u ? 0u : counters[pass.parent + gl_WorkGroupID.x];
+  // After the step with distance d, each has the sum of the last 2d numbers.
+  for (uint d = 1u; d < BLOCK; d *= 2u) {
+    barrier();
+    uint before = i >= d ? sums[i - d] : 0u;
+    barrier();
+    sums[i] += before;
+  }
+  if (at < pass.count) counters[pass.level + at] = sums[i];
+}

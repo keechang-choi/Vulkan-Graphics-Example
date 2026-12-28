@@ -1,7 +1,7 @@
 # Web build (WebAssembly + WebGPU)
 
 The examples also run in a browser, from the same C++ and shader sources. All but
-two, and some steps: see [what cannot run](#what-cannot-run-in-a-browser).
+three, and some steps: see [what cannot run](#what-cannot-run-in-a-browser).
 
 ```
 .\scripts\setup_web.ps1          # once: Emscripten 7.0.5, Tint, slangc, about 2 GB
