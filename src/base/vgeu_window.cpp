@@ -28,6 +28,7 @@ void VgeuWindow::initWindow(bool headless) {
   glfwSetKeyCallback(window, keyCallback);
   glfwSetMouseButtonCallback(window, mouseButtonCallback);
   glfwSetCursorPosCallback(window, mousePositionCallback);
+  glfwSetScrollCallback(window, scrollCallback);
 }
 
 void VgeuWindow::framebufferResizeCallback(GLFWwindow* window, int width,
@@ -65,7 +66,14 @@ void VgeuWindow::mouseButtonCallback(GLFWwindow* window, int button, int action,
     vgeuWindow->mouseData.middle = (action == GLFW_PRESS);
   } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
     vgeuWindow->mouseData.right = (action == GLFW_PRESS);
+    if (action == GLFW_PRESS) vgeuWindow->mouseData.rightClicked = true;
   }
+}
+
+void VgeuWindow::scrollCallback(GLFWwindow* window, double x, double y) {
+  auto vgeuWindow =
+      reinterpret_cast<VgeuWindow*>(glfwGetWindowUserPointer(window));
+  vgeuWindow->mouseData.wheel += static_cast<float>(y);
 }
 
 void VgeuWindow::mousePositionCallback(GLFWwindow* window, double xpos,

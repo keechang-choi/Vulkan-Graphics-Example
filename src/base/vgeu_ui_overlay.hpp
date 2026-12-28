@@ -31,6 +31,7 @@ UI Overlay using ImGui
 #include <stdlib.h>
 #include <string.h>
 
+#include <functional>
 #include <iomanip>
 #include <sstream>
 #include <vector>
@@ -46,7 +47,8 @@ class UIOverlay {
             const vk::raii::RenderPass& renderPass,
             const vk::raii::PipelineCache& pipelineCache,
             const vk::raii::CommandPool& commandPool,
-            const uint32_t minImageCount);
+            const uint32_t minImageCount,
+            const std::function<void()>& addFonts = {});
   ~UIOverlay();
   UIOverlay(const UIOverlay&) = delete;
   UIOverlay& operator=(const UIOverlay&) = delete;

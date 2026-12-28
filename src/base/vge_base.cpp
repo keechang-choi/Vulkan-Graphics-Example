@@ -164,7 +164,7 @@ void VgeBase::prepare() {
     uiOverlay = std::make_unique<vgeu::UIOverlay>(
         device, headless ? nullptr : vgeuWindow->getGLFWwindow(), instance,
         queue, physicalDevice, renderPass, pipelineCache, commandPool,
-        std::max(2u, MAX_CONCURRENT_FRAMES));
+        std::max(2u, MAX_CONCURRENT_FRAMES), [this] { addFonts(); });
     uiOverlay->setVisible(showUi.value_or(!headless));
   }
 }

@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "noise.glsl"
+// 128^3. r: soft lumps, g: heaps, b: smaller heaps, a: smooth, for fibers
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(set = 0, binding = 0, rgba8) uniform writeonly image3D result;
+
+void main() {
+  ivec3 texel = ivec3(gl_GlobalInvocationID);
+  vec3 p = (vec3(texel) + 0.5) / 128.0;
+  float smooth4 = 0.0, amount = 0.5, period = 4.0;
+  for (int i = 0; i < 5; i++) {
+    smooth4 += amount * gradientNoise(p, period);
+    amount *= 0.55;
+    period *= 2.0;
+  }
+  smooth4 = clamp(smooth4 * 0.9 + 0.5, 0.0, 1.0);
+  float heaps = worleySum(p, 4.0);
+  // Perlin-Worley (Schneider 2015): connected like one, round like the other
+  float lumps = mix(heaps, smooth4, 0.35);
+  imageStore(result, texel, vec4(lumps, heaps, worleySum(p, 9.0), smooth4));
+}

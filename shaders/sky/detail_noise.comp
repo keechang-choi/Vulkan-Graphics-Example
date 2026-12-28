@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "noise.glsl"
+// 32^3. r: heaps, g: wisps
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(set = 0, binding = 0, rgba8) uniform writeonly image3D result;
+
+void main() {
+  ivec3 texel = ivec3(gl_GlobalInvocationID);
+  vec3 p = (vec3(texel) + 0.5) / 32.0;
+  float heaps = worley(p, 3.0) * 0.6 + worley(p, 6.0) * 0.28 + worley(p, 12.0) * 0.12;
+  vec3 bent = p + 0.08 * vec3(gradientNoise(p, 4.0), gradientNoise(p + 0.37, 4.0),
+                              gradientNoise(p + 0.71, 4.0));
+  float wisps = 1.0 - abs(gradientNoise(bent, 4.0)) * 1.6 - abs(gradientNoise(bent, 8.0)) * 0.6;
+  imageStore(result, texel, vec4(heaps, clamp(wisps, 0.0, 1.0), 0.0, 1.0));
+}
