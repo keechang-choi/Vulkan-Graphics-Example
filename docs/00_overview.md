@@ -23,6 +23,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 14 | [portals](../src/examples/portals) | 스텐실 거울·유리창·포탈, 재귀, 광선과 비교 | [14_portals.md](14_portals.md) |
 | 15 | [oit](../src/examples/oit) | 순서에 상관없는 투명 여덟 가지: peeling, linked list, weighted, moments, stochastic, 광선 | [15_oit.md](15_oit.md) |
 | 16 | [antialiasing](../src/examples/antialiasing) | SSAA, MSAA, 알파 투 커버리지, FXAA, SMAA 방식, TAA, 셰이더 거르기의 결과와 비용 비교 | [16_antialiasing.md](16_antialiasing.md) |
+| 22 | [sky](../src/examples/sky) | 볼류메트릭 구름, 대기 산란, Mie 이론, 무리와 무지개, 변하는 날씨와 태양 | [22_sky.md](22_sky.md) |
 
 11~16은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11과 13은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
 

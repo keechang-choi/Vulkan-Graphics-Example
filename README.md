@@ -207,3 +207,8 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - SSAA, MSAA, alpha to coverage, FXAA, SMAA-like, TAA and filtering in the shader, compared with 64 samples per pixel
 - magnifying glass, split view, error, flicker, GPU time and memory
 - docs: [16_antialiasing.md](docs/16_antialiasing.md)
+
+### [sky](src/examples/sky)
+- the whole sky with several kinds of clouds that drift, merge, dissolve and form again; weather and time of day change without cuts
+- colors from scattering: air, ozone, droplets (Mie theory), ice crystals and rain, with halos, sundogs and rainbows
+- docs: [22_sky.md](docs/22_sky.md)

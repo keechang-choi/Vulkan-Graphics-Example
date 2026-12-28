@@ -38,6 +38,17 @@
         error,
       });
       if (query.get("controls") !== "0") addControls(example, canvas);
+      if (example === "sky") {
+        // The wheel and its button belong to the sky, the page does not scroll.
+        canvas.addEventListener("wheel", (event) => {
+          event.preventDefault();
+          // GLFW tries again, too late, and the browser would report an error.
+          event.preventDefault = () => {};
+        }, { passive: false });
+        canvas.addEventListener("mousedown", (event) => {
+          if (event.button === 1) event.preventDefault();
+        });
+      }
     } catch (e) {
       error(String(e));
     }

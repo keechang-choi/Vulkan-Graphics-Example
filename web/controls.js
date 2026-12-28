@@ -87,6 +87,16 @@ export const SCENES = {
     ["7 TAA without clamping", "--step 7 --sway --clamp 0"],
     ["8 filtered in the shader | MSAA", "--step 8 --compare 3 --show 2 --lens 0.2 0.52"],
   ],
+  sky: [
+    ["the weather goes on", ""],
+    ["sunset", "--preset mixed --time 17.6 --sun-speed 0.6"],
+    ["sunrise", "--preset fair --time 5.4 --yaw 180 --sun-speed 0.6"],
+    ["halo and sundogs", "--preset halo --time 16.6 --wander 0 --sun-speed 0.2"],
+    ["rainbow", "--preset storm --time 17 --yaw 180 --wander 0 --sun-speed 0.2"],
+    ["whole sky in a circle", "--dome"],
+    ...["clear", "wisps", "mackerel", "overcast", "rain", "breaking", "storm"]
+      .map((name) => [name, `--preset ${name} --wander 0`]),
+  ],
   fur: [
     ["fox", "--step 7"],
     ["1 shells", "--step 1"],
@@ -132,6 +142,11 @@ const MOUSE = {
     ["L attract", "left button: attract the particles (model scenes)"],
     ["R repel", "right button: push the particles away (model scenes)"],
     ["M return", "middle button: back to the start (model scenes)"],
+  ],
+  sky: [
+    ["L look", "left button: look around"],
+    ["R wind", "right button: pushes the clouds"],
+    ["M faster", "middle button: time runs faster while held"],
   ],
   cloth: [["L grab", "left button"], ["R", "right button"], ["M", "middle button"]],
   pbd: [["L grab", "left button"], ["R", "right button"], ["M", "middle button"]],
@@ -284,7 +299,7 @@ export function addControls(example, canvas) {
   const left = make("div", "vge-side left", root);
   const right = make("div", "vge-side right", root);
   if (example === "paint_splatter") pad(right, "spoid (keyboard mode)", SPOID);
-  pad(left, "move", MOVE);
+  if (example !== "sky") pad(left, "move", MOVE);
   pad(right, "look", LOOK);
 
   const top = make("div", "vge-top", root);
