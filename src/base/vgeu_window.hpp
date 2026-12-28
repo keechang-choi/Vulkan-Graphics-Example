@@ -20,6 +20,8 @@ struct MouseData {
   bool middle = false;
   glm::vec2 mousePos;
   float wheel = 0.f;  // since the last frame
+  // Pressed since the last frame, even if it is up again
+  bool rightClicked = false;
 };
 
 class VgeuWindow {
@@ -39,6 +41,7 @@ public:
   MouseData getMouseInputs() {
     const MouseData now = mouseData;
     mouseData.wheel = 0.f;
+    mouseData.rightClicked = false;
     return now;
   }
 

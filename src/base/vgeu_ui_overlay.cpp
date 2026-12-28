@@ -19,7 +19,8 @@ UIOverlay::UIOverlay(const vk::raii::Device& device, GLFWwindow* window,
                      const vk::raii::RenderPass& renderPass,
                      const vk::raii::PipelineCache& pipelineCache,
                      const vk::raii::CommandPool& commandPool,
-                     const uint32_t minImageCount) {
+                     const uint32_t minImageCount,
+                     const std::function<void()>& addFonts) {
   // create descriptor pool for imGui
   const uint32_t oversizedPoolValue = 1000;
   vk::DescriptorPoolSize();
@@ -43,6 +44,7 @@ UIOverlay::UIOverlay(const vk::raii::Device& device, GLFWwindow* window,
 
   // imGui init
   ImGui::CreateContext();
+  if (addFonts) addFonts();
   // TODO: check install_callbakcs?
   usesGlfw = window != nullptr;
   if (usesGlfw) {

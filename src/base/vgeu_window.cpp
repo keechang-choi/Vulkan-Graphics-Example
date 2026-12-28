@@ -66,6 +66,7 @@ void VgeuWindow::mouseButtonCallback(GLFWwindow* window, int button, int action,
     vgeuWindow->mouseData.middle = (action == GLFW_PRESS);
   } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
     vgeuWindow->mouseData.right = (action == GLFW_PRESS);
+    if (action == GLFW_PRESS) vgeuWindow->mouseData.rightClicked = true;
   }
 }
 

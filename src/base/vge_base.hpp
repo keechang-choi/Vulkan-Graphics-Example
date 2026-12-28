@@ -68,6 +68,8 @@ public:
   void submitFrame();
   void drawUI(const vk::raii::CommandBuffer& commandBuffer);
   virtual void onUpdateUIOverlay();
+  // More fonts for the user interface. The first one is the default.
+  virtual void addFonts() {}
 
   uint32_t width = 1280;
   uint32_t height = 1080;
