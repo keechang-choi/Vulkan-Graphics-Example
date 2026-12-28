@@ -85,7 +85,8 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
       vec2 w = q.xz + 0.9 * (wide.ga - 0.5) * 6.0;
       float sea = sin(w.x * 2.1 + 1.6 * sin(w.y * 0.9 + frame.shear.w * 0.0011)) * sin(w.y * 1.3 + 1.3 * sin(w.x * 1.1));
       sea = 1.0 - abs(sea) * 1.6 + 0.5 * sin(w.x * 0.8 - w.y * 1.7 + frame.shear.w * 0.0009);
-      level -= frame.waves.z * (0.20 + 0.26 * sea) / thick;
+      // Far away the rows would look like scales.
+      level -= frame.waves.z * exp(-length(p.xz) / 16.0) * (0.20 + 0.26 * sea) / thick;
     }
     s = map.z * smoothstep(0.0, 0.35, level) * (1.0 - smoothstep(0.5, 1.0, level));
   }
