@@ -88,6 +88,10 @@ public:
             VmaAllocationCreateFlags allocCreateFlags,
             vk::ImageAspectFlags aspectMask, uint32_t mipLevels,
             bool isCubemap);
+  // Volume (3D), on the GPU, for shaders
+  VgeuImage(const vk::raii::Device& device, VmaAllocator allocator,
+            vk::Format format, const vk::Extent3D& extent,
+            vk::ImageUsageFlags usage);
   ~VgeuImage();
 
   VgeuImage(const VgeuImage&) = delete;

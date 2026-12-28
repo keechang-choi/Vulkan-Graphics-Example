@@ -537,6 +537,9 @@ WGPUTextureView gpuView(ImageView& v) {
     case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
       d.dimension = WGPUTextureViewDimension_2DArray;
       break;
+    case VK_IMAGE_VIEW_TYPE_3D:
+      d.dimension = WGPUTextureViewDimension_3D;
+      break;
     default:
       fail("image view type");
   }
@@ -1019,16 +1022,18 @@ void reflect(ShaderModule& module, const std::string& wgsl) {
         {"rgba16float", WGPUTextureFormat_RGBA16Float},
         {"rgba32float", WGPUTextureFormat_RGBA32Float}};
     static const std::regex storageTexture(
-        R"(texture_storage_2d<(\w+), (\w+)>)");
+        R"(texture_storage_([23])d<(\w+), (\w+)>)");
     std::smatch storage;
     if (std::regex_match(type, storage, storageTexture)) {
-      const auto format = storageFormats.find(storage[1]);
+      const auto format = storageFormats.find(storage[2]);
       if (format == storageFormats.end()) fail("storage texture " + type);
       b.layout.storageTexture.format = format->second;
-      b.layout.storageTexture.viewDimension = WGPUTextureViewDimension_2D;
+      b.layout.storageTexture.viewDimension = storage[1] == "3"
+                                                  ? WGPUTextureViewDimension_3D
+                                                  : WGPUTextureViewDimension_2D;
       b.layout.storageTexture.access =
-          storage[2] == "write"  ? WGPUStorageTextureAccess_WriteOnly
-          : storage[2] == "read" ? WGPUStorageTextureAccess_ReadOnly
+          storage[3] == "write"  ? WGPUStorageTextureAccess_WriteOnly
+          : storage[3] == "read" ? WGPUStorageTextureAccess_ReadOnly
                                  : WGPUStorageTextureAccess_ReadWrite;
     } else if (space == "uniform") {
       b.layout.buffer.type = WGPUBufferBindingType_Uniform;
@@ -1044,6 +1049,9 @@ void reflect(ShaderModule& module, const std::string& wgsl) {
     } else if (type == "texture_2d_array<f32>") {
       b.layout.texture.sampleType = WGPUTextureSampleType_Float;
       b.layout.texture.viewDimension = WGPUTextureViewDimension_2DArray;
+    } else if (type == "texture_3d<f32>") {
+      b.layout.texture.sampleType = WGPUTextureSampleType_Float;
+      b.layout.texture.viewDimension = WGPUTextureViewDimension_3D;
     } else if (type == "texture_cube<f32>") {
       b.layout.texture.sampleType = WGPUTextureSampleType_Float;
       b.layout.texture.viewDimension = WGPUTextureViewDimension_Cube;
@@ -1704,7 +1712,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice,
                                              const VkImageCreateInfo* info,
                                              const VkAllocationCallbacks*,
                                              VkImage* image) {
-  if (info->imageType != VK_IMAGE_TYPE_2D) fail("image type");
+  const bool volume = info->imageType == VK_IMAGE_TYPE_3D;
+  if (!volume && info->imageType != VK_IMAGE_TYPE_2D) fail("image type");
   if (usesTexelBuffer(*info)) {
     WGPUBufferDescriptor b = WGPU_BUFFER_DESCRIPTOR_INIT;
     b.size = 16 + uint64_t{4} * info->extent.width * info->extent.height;
@@ -1731,7 +1740,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice,
   if ((info->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) && !isDepth(info->format))
     d.usage |=
         WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-  d.size = {info->extent.width, info->extent.height, info->arrayLayers};
+  d.dimension = volume ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+  d.size = {info->extent.width, info->extent.height,
+            volume ? info->extent.depth : info->arrayLayers};
   d.format = requireFormat(info->format).gpu;
   d.mipLevelCount = info->mipLevels;
   d.sampleCount = info->samples;
@@ -1753,7 +1764,8 @@ static VkMemoryRequirements imageRequirements(const VkImageCreateInfo& info) {
   // Only a size for the allocator, the textures have their own memory.
   const uint64_t texel = std::max(requireFormat(info.format).texelSize, 4u);
   return {alignUp(texel * info.extent.width * info.extent.height *
-                      info.arrayLayers * (info.mipLevels > 1 ? 2 : 1),
+                      info.extent.depth * info.arrayLayers *
+                      (info.mipLevels > 1 ? 2 : 1),
                   256),
           256, 1u << kDeviceMemory};
 }
