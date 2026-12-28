@@ -127,7 +127,8 @@ void main() {
   float ground = wayToGround(kEye, d.y);
   if (d4.w < 0.5) return;
 
-  float jitter = fract(interleaved(cell) + 0.61803399 * float(n % 64));
+  // The pattern moves on in every frame, or it would stay as a grid at the rims.
+  float jitter = interleaved(cell + 5.588238 * float(n % 64));
   float cosine = dot(d, frame.light.xyz);
   vec3 dropletPhase = phaseOf(kDroplets, cosine);
   // In the light of the moon eyes hardly see colors: halos and bows are pale.
@@ -173,6 +174,9 @@ void main() {
     if (inLow) dt = min(dt, 0.03 + 0.005 * t);
     if (inMid) dt = min(dt, min(frame.mid.y / slope / 12.0, 0.05 + 0.012 * t));
     if (inHigh) dt = min(dt, min(frame.high.y / slope / 26.0, 0.3 + 0.015 * t));
+    // Every ray has to reach the highest layer. One that ran out of steps would
+    // leave high clouds only in a circle overhead, with a sharp edge.
+    dt *= 1.0 + 5.0 * smoothstep(0.55, 1.0, float(i) / float(most));
     if (first) {
       t += dt * jitter;
       first = false;
@@ -186,6 +190,7 @@ void main() {
     float water = 0.0, rain = 0.0, ice = 0.0;
     float detail = 1.0 - smoothstep(25.0, 70.0, t);
     if (inLow) water = lowDensity(p, h, low, max(detail, 0.001), inside);
+    float thin = inLow ? thinPlace : 0.0;
     if (inMid) {
       water += midDensity(p, h, high, detail, midInside);
       inside = max(inside, midInside);
@@ -223,7 +228,7 @@ void main() {
       float covered = inLow || inRain ? 1.0 - 0.55 * saturate(max(low.x, low.z)) * (1.0 - above) : 1.0;
       // Under a tower or a deep rain cloud it is dark.
       float deep = inLow || inRain ? max(smoothstep(1.5, 4.5, low.y) * smoothstep(0.1, 0.5, low.x),
-                                         low.z * smoothstep(1.0, 2.6, frame.lowShape.y)) : 0.0;
+                                         low.z * smoothstep(1.0, 2.6, frame.lowShape.y) * (1.0 - 0.75 * thin)) : 0.0;
       float gloom = 1.0 - 0.55 * deep * (1.0 - above) * (1.0 - above);
       covered *= gloom;
       source *= inLow ? gloom : 1.0;
@@ -240,9 +245,11 @@ void main() {
         break;
       }
     }
-    // Nothing on the map: larger steps
-    bool empty = extinction <= 0.0 && !inRain && !inHigh && !inMid && low.x < 0.02 && low.z < 0.02;
-    t += empty ? dt * 3.0 : dt;
+    // Nothing here: larger steps. The sheet of the fibers is seldom, but thicker
+    // than two of them.
+    bool empty = extinction <= 1e-4 && !inRain && (!inLow || (low.x < 0.02 && low.z < 0.02)) &&
+                 (!inMid || (high.x < 0.02 && frame.rare.y <= 0.0));
+    t += dt * (empty ? (inHigh ? 2.0 : 3.0) : 1.0);
   }
 
   float mean = weights > 1e-4 ? distances / weights : end;

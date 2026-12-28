@@ -54,8 +54,12 @@ vec3 calm(vec3 p, float layer) {
   return p;
 }
 
+// 1 where the last sheet of lowDensity() was thin
+float thinPlace = 0.0;
+
 float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   inside = 0.0;
+  thinPlace = 0.0;
   float base = frame.low.x;
   float above = h - base;  // of the sheet
   float up = above - map.w;
@@ -76,17 +80,43 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   d = map.x > 0.01 ? d : 0.0;
 
   // Sheet. Its base and its thickness change from place to place.
-  float s = 0.0;
+  float s = 0.0, filled = 1.0, loose = 0.0;
   if (map.z > 0.01) {
     vec4 wide = textureLod(shapeNoise, vec3(q.x, frame.shear.w * 8e-5, q.z) / vec3(15.0, 1.0, 11.0) + 0.17, 0.0);
     float thick = frame.lowShape.y * mix(0.45, 1.25, wide.g);
+    // A closed sheet, not the rolls of Stratocumulus; and a deep one, with rain
+    loose = 1.0 - smoothstep(0.05, 0.4, frame.low.z);
+    float deep = smoothstep(1.0, 2.2, frame.lowShape.y);
+    if (loose > 0.0) {
+      // Thick and thin places: through the thin ones comes light.
+      float thin = textureLod(shapeNoise, vec3(q.x, 0.4 + frame.shear.w * 5e-5, q.z) / vec3(8.3, 1.0, 6.7) + 0.39, 0.0).a;
+      thin = smoothstep(0.36, 0.66, thin);
+      thinPlace = loose * thin;
+      thick *= mix(1.0, mix(1.25, mix(0.6, 0.4, deep), thin), loose);
+      filled = mix(1.0, mix(1.35, mix(0.3, 0.12, deep), thin), loose);
+    }
     float level = (above - 0.22 * smoothstep(0.2, 0.8, wide.b) * (1.0 - frame.lowShape.w) - 0.35 * frame.lowShape.y * saturate(wide.a * 1.6 - 0.5)) / thick;
     if (frame.waves.z > 0.0) {  // Asperitas: the base like a rough sea from below
       vec2 w = q.xz + 0.9 * (wide.ga - 0.5) * 6.0;
       float sea = sin(w.x * 2.1 + 1.6 * sin(w.y * 0.9 + frame.shear.w * 0.0011)) * sin(w.y * 1.3 + 1.3 * sin(w.x * 1.1));
-      sea = 1.0 - abs(sea) * 1.6 + 0.5 * sin(w.x * 0.8 - w.y * 1.7 + frame.shear.w * 0.0009);
+      // Round crests: where a plain abs() turns, the base would have edges.
+      sea = 1.0 - (sqrt(sea * sea + 0.2) - 0.45) * 1.9 + 0.5 * sin(w.x * 0.8 - w.y * 1.7 + frame.shear.w * 0.0009);
       // Far away the rows would look like scales.
-      level -= frame.waves.z * exp(-length(p.xz) / 16.0) * (0.20 + 0.26 * sea) / thick;
+      level -= frame.waves.z * exp(-length(p.xz) / 9.0) * (0.20 + 0.36 * sea) / thick;
+    }
+    if (loose > 0.0) {
+      // Not a cloth: lumps and shreds of all sizes hang from the base, larger
+      // and lower ones under a rain cloud.
+      vec3 r = q - vec3(0.0, frame.shear.w * 0.0006, 0.0);
+      vec4 torn = textureLod(shapeNoise, r / vec3(2.9, 2.2, 2.4) + 0.7, 0.0);
+      float shreds = 0.6 * (torn.a - 0.5) + 0.4 * (torn.r - 0.5);
+      if (deep > 0.0) shreds += deep * 0.9 * (textureLod(shapeNoise, r / vec3(7.1, 5.0, 5.9) + 0.23, 0.0).a - 0.5);
+      if (detail > 0.0) {
+        vec2 fine = textureLod(detailNoise, (q - vec3(0.0, frame.shear.w * 0.0004, 0.0)) / 0.9, 0.0).rg;
+        shreds += 0.22 * (fine.g - 0.5) * detail;
+      }
+      level -= loose * mix(0.55, 1.1, deep) * shreds / thick;
+      filled *= mix(1.0, saturate(1.0 + 1.6 * shreds), loose);
     }
     s = map.z * smoothstep(0.0, 0.35, level) * (1.0 - smoothstep(0.5, 1.0, level));
   }
@@ -125,7 +155,8 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   float soft = smoothstep(0.0, mix(0.9, 0.6, crisp), heap);
   float grain = 0.03 * veil * veil * veil + soft * mix(soft, 1.0, 0.2 * crisp);
   float heapDense = kLowDense * grain * mix(0.5, 1.0, saturate(part * 1.6));
-  float sheetDense = kSheetDense * smoothstep(0.0, 0.5, sheet);
+  // Where it is loose the density rises slowly from the base: no hard surface.
+  float sheetDense = kSheetDense * filled * mix(smoothstep(0.0, 0.5, sheet), sheet * sheet * 1.3, loose);
   NOTE(isHeap, heapDense);
   NOTE(isSheet, sheetDense);
   return heapDense + sheetDense;
@@ -220,7 +251,7 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
     // Heaps in rows across the wind: waves in the air
     float along = dot(q.xz, frame.shear.xy);
     float wave = sin(along * 5.2 + 7.0 * (n.a - 0.5) + 1.2 * sin(along * 0.31));
-    float lumps = mix(n.g, n.b, 0.45) + mix(0.06, 0.2, frame.waves.y) * wave + 0.25 * (n.a - 0.5);
+    float lumps = mix(n.g, n.b, 0.45) + mix(0.06, 0.2, frame.waves.y) * smoothstep(75.0, 30.0, length(p.xz)) * wave + 0.25 * (n.a - 0.5);
     if (frame.rare.z > 0.0) {
       // Lacunosus: dry air sinks where the heaps were, a net is left.
       float net = frame.rare.z * smoothstep(0.5, 0.62, textureLod(shapeNoise, vec3(q.x, 0.7, q.z) / 61.0 + 0.83, 0.0).a);
@@ -299,8 +330,10 @@ float highDensity(vec3 p, float h, vec4 map) {
     float threads = 0.48 * coarse + 0.27 * fine + 0.25 * haze + (thread - 0.5) * 0.09 * combed;
     threads += (crisp - 0.5) * 0.17;
     threads += (smoothstep(0.32, 0.64, tuft) - 0.6) * 0.17;
-    float f = saturate((threads - mix(0.62, 0.38, map.z)) * 3.6);
-    density += f * f * map.z * 2.3 * exp(-off * off);
+    // Where it begins or ends it is a faint breath without a clear edge, not a
+    // smaller piece of the same cloud.
+    float f = saturate((threads - mix(0.52, 0.38, map.z)) * mix(2.4, 3.6, map.z));
+    density += f * f * map.z * smoothstep(0.0, 0.8, map.z) * 2.3 * exp(-off * off);
     NOTE(isFiber, density);
   }
   // The veil lies flat above, the ripples below.
@@ -318,7 +351,8 @@ float highDensity(vec3 p, float h, vec4 map) {
     vec4 n = textureLod(shapeNoise, vec3(q2.x, h * 1.5, q2.y) / 2.4, 0.0);
     vec4 where = textureLod(shapeNoise, vec3(q2.x, 0.0, q2.y) / 55.0 + 0.4, 0.0);
     float wave = 0.5 + 0.5 * sin(along * 13.0 + 9.0 * (n.a - 0.5));
-    float grains = saturate((n.g * 0.65 + 0.35 * wave - 0.52) * 3.0);
+    // Far away they are smaller than a step of the ray, and only their mean is left.
+    float grains = mix(0.3, saturate((n.g * 0.65 + 0.35 * wave - 0.52) * 3.0), smoothstep(48.0, 20.0, length(p.xz)));
     float patch1 = smoothstep(0.62, 0.38, where.a / max(frame.highShape.x * 1.4, 0.01) * 0.6);
     float ripple = 1.3 * grains * patch1 * smoothstep(0.3, 0.4, part) * (1.0 - smoothstep(0.5, 0.6, part));
     NOTE(isRipple, ripple);

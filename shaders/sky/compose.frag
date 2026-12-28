@@ -38,7 +38,8 @@ vec3 starsAt(vec3 d) {
 float ridge(vec2 a, float turn, float rough) {
   float x = atan(a.x, a.y) + turn, sum = 0.0;
   sum += sin(x * 3.0 + 1.3) + 0.6 * sin(x * 7.0 + 4.1) + 0.4 * sin(x * 13.0 + 0.7);
-  sum += rough * (0.3 * sin(x * 31.0) + 0.17 * sin(x * 67.0 + 2.0) + 0.1 * sin(x * 149.0 + 1.0) + 0.05 * sin(x * 311.0));
+  // Not smaller than this: bumps of about a pixel would look like a saw.
+  sum += rough * 0.3 * sin(x * 29.0 + 1.6 * sin(x * 11.0));
   return sum * 0.3;
 }
 
@@ -59,6 +60,9 @@ vec3 withPlane(vec3 color, vec3 d, vec3 through) {
     vec4 finer = textureLod(shapeNoise, vec3(air.x, 1.0, air.y) / 1.9, 0.0);
     float wide = 0.022 + 0.030 * pow(b, 0.62);
     float off = side + (n.a - 0.5) * 2.4 * wide * old + 0.35 * old * sin(b / 9.0 + frame.trail.w * 0.02);
+    // The wind is not the same everywhere: with time it bends the line.
+    float along = dot(air, way), bent = smoothstep(3.0, 45.0, b);
+    off += bent * (1.1 * sin(along / 11.0 + 0.8 * sin(along / 23.0)) + 0.4 * sin(along / 4.7 + 1.0));
     // Two engines, two threads that soon become one
     float apart = 0.035 * exp(-b * 0.35);
     float soft = sqrt(wide * wide * mix(0.35, 1.0, smoothstep(0.0, 3.0, b)) + 0.4 * pixel * pixel);
@@ -206,8 +210,12 @@ void main() {
       vec3 p = d * distance1;
       // Woods and fields from above, only just different
       float near = smoothstep(8.0, 1.0, distance1);
-      float fields = sin(p.x * 5.1 + 1.7 * sin(p.z * 3.3)) * sin(p.z * 4.3 + 1.9 * sin(p.x * 2.7 + 1.0)) +
-                     0.5 * sin(p.x * 13.0 + 2.0 * sin(p.z * 9.0)) * sin(p.z * 11.0 + p.x * 4.0);
+      float fields = 0.0;
+      if (near > 0.0) {
+        float wide = textureLod(shapeNoise, vec3(p.x, 1.3, p.z) / 7.3 + 0.2, 0.0).a;
+        float small = textureLod(shapeNoise, vec3(p.z, 0.9, -p.x) / 2.9 + 0.6, 0.0).a;
+        fields = 4.0 * (wide - 0.5) + 2.0 * (small - 0.5);
+      }
       vec3 albedo = vec3(0.030, 0.033, 0.028) * (1.0 + 0.28 * near * fields);
       vec3 direct = lightAt(kEye, frame.light.y) * frame.light.w * max(frame.light.y + 0.05, 0.0) *
                     mix(0.5, 1.0, shadowAt(p, 0.0));

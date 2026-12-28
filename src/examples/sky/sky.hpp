@@ -24,7 +24,7 @@ struct Options {
   float transition = 30.f;  // seconds until most of a change is done
   float hour = 15.f;
   float sunSpeed = 1.5f;     // minutes per second
-  float cloudSpeed = 40.f;   // times the real speed
+  float cloudSpeed = 10.f;   // times the real speed
   float cloudTime = 5000.f;  // seconds, where the clouds start
   float latitude = 37.57f;   // Seoul
   float day = 110.f;         // of the year
@@ -37,7 +37,7 @@ struct Options {
   float turn = 0.f;  // degrees per second
 #ifdef __EMSCRIPTEN__
   int scale = 2;  // pixels per pixel of the clouds
-  int steps = 160;
+  int steps = 240;
 #else
   int scale = 1;
   int steps = 300;
@@ -128,7 +128,7 @@ private:
   void drawTrail() const;
   void drawHelp();
   void updateSky(float dt);
-  void updateGuests(float dt);
+  void updateGuests(float dt, float airDt);
   void updateFrame();
   void recordCommands();
   void drawFullscreen(const vk::raii::Pipeline& pipeline,
@@ -214,8 +214,10 @@ private:
   } guests;
   float wantedFov = 70.f;
   bool follow = true;
-  // Pitch and yaw to the sun as the view follows it, and per second
-  glm::vec2 toLight{0.f}, followSpeed{0.f}, lastLight{0.f};
+  bool comingBack = false;  // follow has just been chosen again
+  float dragged = 0.f;      // pixels since the button went down
+  // Pitch and yaw: per second, to the light, and of the view as it was left
+  glm::vec2 followSpeed{0.f}, lastLight{0.f}, lastView{0.f};
   bool showHelp = false;
   float hurry = 1.f;  // how much faster time runs
   bool hasHistory = false;

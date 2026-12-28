@@ -11,9 +11,14 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
   vec2 pixel = floor(gl_FragCoord.xy), uv = gl_FragCoord.xy / frame.size.xy;
+  // The small picture has looked at one pixel of each block.
+  int scale = int(frame.steps.z), n = int(frame.steps.y);
+  int k = (n * (scale > 2 ? 7 : 1)) % (scale * scale);
+  if (scale == 2) k = k == 1 ? 3 : k == 2 ? 1 : k == 3 ? 2 : 0;
+  vec2 offset = vec2(k % scale, k / scale);
   vec2 small = gl_FragCoord.xy / frame.steps.z;
   ivec2 at = ivec2(small), last = ivec2(frame.size.zw) - 1;
-  vec4 now = textureLod(clouds, small / frame.size.zw, 0.0);
+  vec4 now = textureLod(clouds, ((pixel - offset) / frame.steps.z + 0.5) / frame.size.zw, 0.0);
   float t = 1e6;
   vec4 mean = vec4(0.0), square = vec4(0.0);
   for (int y = -1; y <= 1; y++)
@@ -42,15 +47,7 @@ void main() {
   float wide = 1.6;
   old = clamp(old, mean - wide * spread - 1e-4, mean + wide * spread + 1e-4);
 
-  int scale = int(frame.steps.z);
-  // The small picture has looked at one pixel of each block.
-  float mine = 1.0;
-  if (scale > 1) {
-    int blocks = scale * scale, n = int(frame.steps.y);
-    int k = (n * (scale > 2 ? 7 : 1)) % blocks;
-    if (scale == 2) k = k == 1 ? 3 : k == 2 ? 1 : k == 3 ? 2 : 0;
-    mine = all(equal(ivec2(pixel) % scale, ivec2(k % scale, k / scale))) ? 1.0 : 0.0;
-  }
-  if (mine > 0.5) now = texelFetch(clouds, min(at, last), 0);
-  outColor = mix(old, now, scale == 1 ? 0.09 : mine > 0.5 ? 0.22 : 0.04);
+  // The same for all pixels of a block: with more for the one that was looked at,
+  // the blocks show as a grid wherever clouds move.
+  outColor = mix(old, now, scale == 1 ? 0.09 : 0.07);
 }

@@ -19,6 +19,8 @@ constexpr vk::Extent2D kTransmittanceSize{256, 64}, kManySize{32, 32},
     kSkyViewSize{256, 192}, kAmbientSize{2, 1};
 constexpr float kDegree = glm::radians(1.f);
 constexpr float kHurry = 8.f;
+// Clouds are calm at the normal speed, so they gain this much more.
+constexpr float kCloudHurry = 4.f;
 // As in frame.glsl: distance from the middle of the picture for an angle
 constexpr float kBend = 0.9f;
 float distanceOf(float angle) { return std::tan(kBend * angle) / kBend; }
@@ -415,13 +417,20 @@ void VgeExample::updateView() {
   // Here, because the render loop starts with the pose of the camera.
   if (drawn == 0) {
     follow = opts.follow.value_or(!opts.yaw && !opts.pitch);
-    toLight = lastLight = lightDirection();
-    rotation =
-        follow ? glm::vec3(toLight, 0.f) : glm::vec3(34.f * kDegree, 0.f, 0.f);
+    lastLight = lightDirection();
+    rotation = follow ? glm::vec3(lastLight, 0.f)
+                      : glm::vec3(34.f * kDegree, 0.f, 0.f);
     if (opts.pitch) rotation.x = *opts.pitch * kDegree;
     if (opts.yaw) rotation.y = *opts.yaw * kDegree;
     wantedFov = opts.fov;
+    lastView = glm::vec2(rotation);
   }
+  // The arrow keys have turned the view since the last frame.
+  // They also keep the yaw between 0 and 360 degrees: that is no turn.
+  const float yawed =
+      std::remainder(rotation.y - lastView.y, glm::two_pi<float>());
+  if (std::abs(rotation.x - lastView.x) + std::abs(yawed) > 1e-5f)
+    follow = false;
   const float zoom = opts.fov / static_cast<float>(extent.height) * kDegree;
   blowing = opts.blow.size() == 4 && blown < 1.f && drawn > 0;
   if (opts.blow.size() == 4 && blown < 1.f) {
@@ -443,7 +452,11 @@ void VgeExample::updateView() {
     const glm::vec2 turned{way.y * zoom, -way.x * zoom};
     rotation += glm::vec3(turned, 0.f);
     if (dt > 0.f) glide = glm::mix(glide, turned / dt, 0.3f);
+    // Whoever turns the view wants to look there. A click alone does not turn.
+    dragged += glm::length(way);
+    if (dragged > 3.f) follow = false;
   } else {
+    dragged = 0.f;
     rotation += glm::vec3(glide * dt, 0.f);
     glide *= std::exp(-4.f * dt);
   }
@@ -457,14 +470,14 @@ void VgeExample::updateView() {
   ask();
   const bool faster = dragging && mouseData.middle;
   hurry = glm::mix(hurry, faster ? kHurry : 1.f, 1.f - std::exp(-2.f * dt));
-  // The view goes along with the sun. Whoever turns it keeps that distance.
+  // The view goes along with the sun, from wherever it is now.
   if (follow) {
     const glm::vec2 light = lightDirection();
     const auto way = [](glm::vec2 from, glm::vec2 to) {
       return glm::vec2(to.x - from.x,
                        std::remainder(to.y - from.y, glm::two_pi<float>()));
     };
-    const glm::vec2 left = way(toLight, light);
+    const glm::vec2 left = way(glm::vec2(rotation), light);
     // The light itself moves, but from the sun to the moon it is a jump.
     glm::vec2 drift = way(lastLight, light);
     drift = dt > 0.f && glm::length(drift) < 5.f * kDegree ? drift / dt
@@ -472,22 +485,24 @@ void VgeExample::updateView() {
     lastLight = light;
     // Starts and ends softly: with a gain of a quarter of the rate, the view
     // comes to rest without swinging past the light.
-    const float rate = 0.8f;
+    if (glm::length(left) < 0.5f * kDegree) comingBack = false;
+    const float rate = comingBack ? 2.f : 0.8f;
     glm::vec2 wanted = left * (0.25f * rate);
-    const float fastest = 12.f * kDegree * std::sqrt(hurry);
+    const float fastest =
+        (comingBack ? 40.f : 12.f) * kDegree * std::sqrt(hurry);
     const float l = glm::length(wanted);
     if (l > 0.f) wanted *= fastest * std::tanh(l / fastest) / l;
     followSpeed =
         glm::mix(followSpeed, wanted + drift, 1.f - std::exp(-rate * dt));
-    toLight += followSpeed * dt;
-    if (!(dragging && mouseData.left))
-      rotation += glm::vec3(followSpeed * dt, 0.f);
+    rotation += glm::vec3(followSpeed * dt, 0.f);
   } else {
-    toLight = lastLight = lightDirection();
+    lastLight = lightDirection();
     followSpeed = glm::vec2{0.f};
+    comingBack = true;
   }
   rotation.x = std::clamp(rotation.x, -1.5f, 1.5f);
   rotation.y += opts.turn * kDegree * frameTimer;
+  lastView = glm::vec2(rotation);
 }
 
 // Pitch and yaw that show the sun, or the moon after dusk, over a little land
@@ -642,7 +657,8 @@ void VgeExample::updateSky(float dt) {
     opts.day = opts.day >= 365.f ? 1.f : opts.day + 1.f;
   }
 
-  const float cloudDt = dt * opts.cloudSpeed;
+  const float more = glm::mix(1.f, kCloudHurry, (hurry - 1.f) / (kHurry - 1.f));
+  const float cloudDt = dt * more * opts.cloudSpeed;
   opts.cloudTime += cloudDt;
   // Higher up the wind is stronger and comes from further right (Ekman).
   const float kilometers = weather.wind * cloudDt / 1000.f;
@@ -656,11 +672,11 @@ void VgeExample::updateSky(float dt) {
   move(lowWay, ubo.lowMoved, 1.f, 0.f);
   move(midWay, ubo.midMoved, 1.f + 0.9f * weather.shear, 15.f);
   move(highWay, ubo.highMoved, 1.f + 2.6f * weather.shear, 30.f);
-  updateGuests(dt);
+  updateGuests(dt, dt * more);
 }
 
 // Things that come now and then, at a place that the viewer looks at
-void VgeExample::updateGuests(float dt) {
+void VgeExample::updateGuests(float dt, float airDt) {
   const auto between = [&](float from, float to) {
     return std::uniform_real_distribution<float>(from, to)(random);
   };
@@ -692,9 +708,9 @@ void VgeExample::updateGuests(float dt) {
     g.nextPlane = between(60.f, 170.f);
   }
   if (g.plane >= 0.f) {
-    g.plane += dt;
+    g.plane += airDt;
     // The trail stays in the air, and that moves.
-    g.planeAt += g.planeWay * kPlaneSpeed * dt -
+    g.planeAt += g.planeWay * kPlaneSpeed * airDt -
                  glm::vec2(ubo.highMoved.z, ubo.highMoved.w);
     if (g.plane > 230.f) g.plane = -1.f;
   }
@@ -1055,7 +1071,8 @@ void VgeExample::onUpdateUIOverlay() {
                        "%.0f x");
   }
   if (ImGui::CollapsingHeader("View", ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::Checkbox("follow the sun and the moon", &follow);
+    if (ImGui::Checkbox("follow the sun and the moon", &follow))
+      glide = glm::vec2{0.f};
     ImGui::Text("To %s", compass(viewerTransform.rotation.y / kDegree));
     ImGui::SliderFloat("angle", &wantedFov, 10.f, 130.f, "%.0f");
     ImGui::Checkbox("whole sky in a circle", &opts.dome);
@@ -1152,7 +1169,7 @@ void VgeExample::drawHelp() {
           ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse) &&
       ImGui::BeginTable("keys", 2)) {
     const std::array<std::array<const char*, 2>, 5> rows{{
-        {"left drag", "look around"},
+        {"left drag", "look around, no longer follow the sun"},
         {"right button", "names what is there: cloud, halo, rainbow..."},
         {"wheel", "angle of view"},
         {"middle button, held", "time runs faster"},
