@@ -92,7 +92,7 @@ export const SCENES = {
     ["sunset", "--preset mixed --time 17.6 --sun-speed 0.6"],
     ["sunrise", "--preset fair --time 5.4 --yaw 180 --sun-speed 0.6"],
     ["halo and sundogs", "--preset halo --time 16.6 --wander 0 --sun-speed 0.2"],
-    ["rainbow", "--preset storm --time 17 --yaw 180 --wander 0 --sun-speed 0.2"],
+    ["rainbow", "--preset storm --time 17.6 --yaw 180 --fov 90 --cloud-time 26000 --wander 0 --sun-speed 0.2 --cloud-speed 5"],
     ["whole sky in a circle", "--dome"],
     ...["clear", "wisps", "mackerel", "overcast", "rain", "breaking", "storm"]
       .map((name) => [name, `--preset ${name} --wander 0`]),

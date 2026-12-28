@@ -150,30 +150,51 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   return kMidDense * inside;
 }
 
+// How far the wind has moved the fibers to the side, in km. Sines instead of the
+// noise texture: its small octaves and its texels would show as sharp bends.
+// The slope across stays below 1, so that nothing folds.
+float winding(float u, float v) {
+  return 6.0 * sin(u / 29.0 + 1.1 * sin(v / 37.0 + 0.7) + 0.6 * sin(u / 71.0 + 2.1)) +
+         2.6 * sin(u / 11.7 - v / 23.0 + 1.3 * sin(u / 43.0 + v / 31.0)) +
+         9.0 * sin(u / 83.0 + v / 61.0 + 4.0) +
+         0.9 * sin(u / 4.3 + v / 5.5 + 1.5 * sin(u / 13.0 - v / 9.0));
+}
+
 // Ice: thin, drawn out by the wind that changes with the height
 float highDensity(vec3 p, float h, vec4 map) {
   vec2 wind = frame.shear.xy;
   p = calm(p, frame.high.x + 1.5);
   vec2 q2 = vec2(p.x, p.z) + frame.highMoved.xy;
-  float deck = textureLod(shapeNoise, vec3(q2.x, 0.0, q2.y) / 95.0 + 0.27, 0.0).a;
-  float part = (h - frame.high.x - kHighSpread * saturate((deck - 0.28) * 2.1)) / frame.high.y;
+  float deck = 0.46 + 0.28 * sin(q2.x / 21.0 + 1.3 * sin(q2.y / 33.0)) + 0.18 * sin(q2.y / 13.0 - q2.x / 37.0 + 2.0);
+  float part = (h - frame.high.x - kHighSpread * deck) / frame.high.y;
   float along = dot(q2, wind), across = dot(q2, vec2(-wind.y, wind.x));
   float density = 0.0;
   if (map.z > 0.0 && part > 0.0 && part < 1.0) {
-    // The crystals fall and stay behind: hooks (uncinus)
-    float behind = (1.0 - part) * (1.0 - part) * 5.0 * frame.shear.z;
-    vec3 slow = vec3((along + behind) / 46.0, part * 0.12, across / 21.0);
-    vec4 bend = textureLod(shapeNoise, slow, 0.0);
-    // Winding currents, or all fibers would seem to come from one point
-    float far = textureLod(shapeNoise, vec3(along / 150.0, 0.3, across / 110.0), 0.0).a;
-    float shift = (bend.a - 0.5) * 8.0 + (far - 0.5) * 30.0;
-    vec3 a = vec3((along + behind) / 27.0, part * 0.1 + frame.shear.w * 1.1e-5, (across + shift) / 7.0);
-    float coarse = textureLod(shapeNoise, a, 0.0).a;
-    float fine = textureLod(shapeNoise, a * vec3(1.7, 1.0, 5.3) + 0.21, 0.0).a;
-    float hair = textureLod(shapeNoise, a * vec3(3.1, 1.0, 17.0) + 0.57, 0.0).a;
-    float threads = 0.5 * coarse + 0.32 * fine + 0.18 * hair;
-    float f = saturate((threads - mix(0.62, 0.38, map.z)) * 4.2);
-    density += f * f * map.z * 0.5 * smoothstep(0.0, 0.35, part) * (1.0 - smoothstep(0.7, 1.0, part));
+    // A thin sheet that rises and sinks from place to place. A thick layer would
+    // hold the pattern like columns, and the view along them sees a smear.
+    float middle = 0.5 + 0.16 * sin(q2.x / 6.3 + 1.4 * sin(q2.y / 9.1)) + 0.12 * sin(q2.y / 4.9 - q2.x / 11.0);
+    float off = (part - middle) / 0.11;
+    // The crystals fall and stay behind.
+    float behind = -off * 0.25 * frame.shear.z;
+    vec2 w = vec2(along + behind, across);
+    w += vec2(3.2 * sin(across / 9.0 + 1.7 * sin(along / 17.0)) + 1.1 * sin(across / 3.7 + along / 7.0 + 1.0),
+              winding(along, across));
+    float level = part * 0.1 + frame.shear.w * 1.1e-5;
+    // Hardly longer than wide: a wide view draws out the corners already, and
+    // more than that looks like a photo of something that moved.
+    float coarse = textureLod(shapeNoise, vec3(w.x / 14.5, level, w.y / 10.5), 0.0).a;
+    float fine = textureLod(shapeNoise, vec3(w.x / 6.3, level, w.y / 4.9) + 0.21, 0.0).a;
+    float haze = textureLod(shapeNoise, vec3(q2.x, h * 0.8, q2.y) / 19.0 + 0.37, 0.0).a;
+    // Thin threads where a noise passes its middle: they curl and end by themselves.
+    float thread = textureLod(shapeNoise, vec3(w.x / 5.6, level, w.y / 3.9) + 0.57, 0.0).a;
+    thread = 1.0 - saturate(abs(thread - 0.5) * 6.0);
+    // Not the same everywhere: tufts, some with threads and some only a haze
+    float tuft = textureLod(shapeNoise, vec3(w.x / 58.0, 0.6, w.y / 37.0) + 0.13, 0.0).a;
+    float combed = smoothstep(0.36, 0.64, textureLod(shapeNoise, vec3(q2.x, 0.0, q2.y) / 130.0 + 0.71, 0.0).a);
+    float threads = 0.48 * coarse + 0.27 * fine + 0.25 * haze + (thread - 0.5) * 0.09 * combed;
+    threads += (smoothstep(0.32, 0.64, tuft) - 0.6) * 0.17;
+    float f = saturate((threads - mix(0.62, 0.38, map.z)) * 3.6);
+    density += f * f * map.z * 1.4 * exp(-off * off);
   }
   // The veil lies flat above, the ripples below.
   part = (h - frame.high.x - 0.6 * kHighSpread) / frame.high.y;

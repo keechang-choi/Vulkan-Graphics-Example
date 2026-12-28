@@ -134,7 +134,7 @@ void main() {
     if (inRain) dt = min(dt, 0.35 + 0.05 * t);
     if (inLow) dt = min(dt, 0.03 + 0.005 * t);
     if (inMid) dt = min(dt, min(frame.mid.y / slope / 12.0, 0.05 + 0.012 * t));
-    if (inHigh) dt = min(dt, min(frame.high.y / slope / 12.0, 0.4 + 0.02 * t));
+    if (inHigh) dt = min(dt, min(frame.high.y / slope / 18.0, 0.3 + 0.015 * t));
     if (first) {
       t += dt * jitter;
       first = false;

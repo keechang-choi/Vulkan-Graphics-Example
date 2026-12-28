@@ -83,6 +83,8 @@ void main() {
 
   // Only a quiet edge below the sky: three rows of hills, the far ones pale
   float up = asin(clamp(d.y, -1.0, 1.0));
+  // The edge is as soft as a pixel is large, or it would show steps.
+  float pixel = max(fwidth(up), 1e-5);
   if (up < 0.06) {
     vec2 a = normalize(d.xz + 1e-7);
     vec3 rows = vec3(0.010 + 0.009 * ridge(a, 0.0, 0.6), -0.001 + 0.007 * ridge(a, 2.1, 1.0),
@@ -91,7 +93,7 @@ void main() {
     float under = 1.0 - 0.6 * max(frame.low.w, frame.mid.z * (1.0 - frame.mid.w));
     for (int row = 0; row < 3; row++) {
       float edge = rows[row] - up;
-      if (edge <= 0.0) continue;
+      if (edge <= -pixel) continue;
       float distance1 = row == 2 ? min(far3.z, kEye / max(-d.y, 0.02)) : far3[row];
       vec3 p = d * distance1;
       const vec3 albedo = vec3(0.030, 0.033, 0.028);
@@ -100,7 +102,7 @@ void main() {
       vec3 rest;
       vec3 air = throughAir(d, 0.0, distance1, 8, rest);
       vec3 hills = albedo * (direct / PI + skyLight * under) * rest + air * under;
-      color = mix(color, hills, smoothstep(0.0, 0.0012, edge));
+      color = mix(color, hills, smoothstep(-pixel, pixel, edge));
     }
   }
 
