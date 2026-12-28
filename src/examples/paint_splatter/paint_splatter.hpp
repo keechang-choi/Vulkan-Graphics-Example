@@ -36,9 +36,12 @@ struct GlobalUbo {
   glm::vec4 renderParams{1.f, 0.f, 0.f,
                          0.f};  // -- 208 -- x=particle size scale, y=target
                                 // height (px), z=max point size (px)
-  // -- 224 --
+  glm::vec4 mixParams{2.f, 0.f, 0.f,
+                      0.f};  // -- 224 -- x=mix mode, y=K/S floor,
+                                // z=hiding power (1/world unit), w=mix strength
+  // -- 240 --
 };
-static_assert(sizeof(GlobalUbo) == 224, "GlobalUbo std140 size");
+static_assert(sizeof(GlobalUbo) == 240, "GlobalUbo std140 size");
 
 // SsfUbo: std140, screen-space-fluid composite parameters.
 //   invProjection mat4 -- 0
@@ -80,7 +83,7 @@ struct Particle {
 };
 static_assert(sizeof(Particle) == 96, "Particle std430 size");
 
-// ComputeUbo: std140, 192 bytes. Shared by every PBF compute pass (mirrored in
+// ComputeUbo: std140, 208 bytes. Shared by every PBF compute pass (mirrored in
 // shaders/paint_splatter/pbf_common.glsl).
 struct ComputeUbo {
   float dt;                // -- 0  -- substep dt
@@ -133,9 +136,12 @@ struct ComputeUbo {
   float floorFriction;      // -- 180 -- tangential drag near the floor (/s)
   float colorDiffusion;     // -- 184 -- pigment mixing rate in the liquid (/s)
   float frameDt;            // -- 188 -- simulated time of the whole frame
-  // -- 192 --
+  float mixStrength;        // -- 192 -- see mixing.glsl
+  int accScale;             // -- 196 -- canvas texels per accumulator texel
+  float pad[2];
+  // -- 208 --
 };
-static_assert(sizeof(ComputeUbo) == 192, "ComputeUbo std140 size");
+static_assert(sizeof(ComputeUbo) == 208, "ComputeUbo std140 size");
 
 // EmitPush: push constant for the emit pass (M5). One dispatch per droplet
 // burst; the host computes baseIndex (append-only live count) so no GPU atomic
@@ -439,6 +445,7 @@ private:
     kStampSimEnd,
     kStampSurface,
     kStampDrawBegin,
+    kStampDeposit,
     kStampCanvas,
     kStampSplats,
     kStampBlur,
@@ -453,7 +460,7 @@ private:
   struct {
     float grid = 0.f, solve = 0.f, finalize = 0.f;  // one substep
     float sim = 0.f, surface = 0.f;
-    float canvas = 0.f, splats = 0.f, blur = 0.f, composite = 0.f;
+    float deposit = 0.f, canvas = 0.f, splats = 0.f, blur = 0.f, composite = 0.f;
     int substeps = 0;
   } gpuMs;
   bool stopWhenFull = true;  // with confineToCanvas: pour only up to the rim
@@ -544,6 +551,15 @@ private:
   // fraction of the wet colour here (paintSetRate) and decays the accumulators
   // accordingly; the displayed canvas = remaining wet over this. Cleared white.
   std::unique_ptr<vgeu::VgeuImage> dryCanvasImage;
+  // State of each canvas tile (kTileSize in pbf_common.glsl), so that
+  // resolve.comp only works where the picture changes.
+  static constexpr uint32_t kTileSize = 16;
+  std::unique_ptr<vgeu::VgeuBuffer> tileBuffer;
+  // Wide stamps are summed at 1/2, 1/4 .. of the canvas resolution. Set when the
+  // canvas is cleared, as the sums cannot be converted.
+  int accScale = 1;
+  // Values the whole picture depends on, as of the last resolve.
+  glm::vec2 resolvedWith{0.f};
   // Canvas accumulation-texture resolution. Allocated once at startup -> a
   // start-time-only setting (no live slider); set via --canvas-res.
   uint32_t kCanvasTexRes = 2048;
@@ -572,6 +588,11 @@ private:
   float maxDensity = 8.0f;  // subtractive-mode (mode 1) resolve density clamp
   float ksFloor = 0.12f;    // KM (mode 2) per-channel reflectance floor: raises
                             // pure complementary mixes off black (vividness)
+  // KM: 1 = full pigment model, complementary colours mix to a dark grey-brown;
+  // lower = brighter, more colourful mixtures. The canvas sums hold units of the
+  // applied value, so a new one from the slider clears the canvas.
+  float mixStrength = 0.5f;
+  float mixStrengthUi = 0.5f;
   // Wet->dry settle rate (per second), common to all mix modes. 0 = paint never
   // dries (legacy: everything mixes forever). >0 = paint settles onto a dry
   // layer that new strokes cover instead of mix (older paint stops mixing).
@@ -686,6 +707,8 @@ private:
   int fluidBlurMaxRadius = 64;         // screen-space tap clamp
   // Wrapped diffuse (Green p.37): soften the terminator. 0 = plain Lambert.
   float fluidDiffuseWrap = 0.3f;
+  // Paint this deep below the surface shows through at 1/e (world units).
+  static constexpr float kPaintHidingDepth = 0.05f;
   // Thickness blur radius in world units (Green p.45): smooths the absorption
   // shading so per-particle thickness discs don't seam. 0 disables.
   float fluidThicknessBlur = 0.08f;
@@ -742,6 +765,11 @@ private:
   // offscreen fluid thickness pass: imposter spheres, additive, depth off
   // (slice 3, Task 3.1)
   vk::raii::Pipeline fluidThicknessPipeline = nullptr;
+  // Set 1 of the thickness pass: the depth of the front surface. Not in set 0,
+  // which is also bound while that depth is being drawn.
+  vk::raii::DescriptorSetLayout frontDepthSetLayout = nullptr;
+  vk::raii::PipelineLayout fluidThicknessPipelineLayout = nullptr;
+  std::vector<vk::raii::DescriptorSet> frontDepthSets;
 
   enum class RenderMode : int {
     Sprite = 0,       // legacy flat point sprites (debug)
@@ -924,21 +952,20 @@ private:
     // compute pipelineLayout (binding 8 canvas + 11-13 density). Dispatched on
     // the GRAPHICS queue right after deposit (see buildCommandBuffers).
     vk::raii::Pipeline resolve = nullptr;
+    vk::raii::Pipeline decay = nullptr;  // resolve.comp, PASS 1
   } compute;
 
   // ---- neighbor grid (per-frame; rebuilt every substep) ----
   // cellCount[numCells], cellStart[numCells+1] (exclusive prefix sum),
-  // cellOffset[numCells+1] (mutable copy advanced during scatter),
   // sortedIds[kMaxParticles], deltaP[kMaxParticles] (PBF position correction).
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> cellCountBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> cellStartBuffers;
-  std::vector<std::unique_ptr<vgeu::VgeuBuffer>> cellOffsetBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> sortedIdBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> sortedXBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> deltaPBuffers;
   glm::ivec3 gridDim{0};
   uint32_t numCells = 0;
-  static constexpr uint32_t kScanBlock = 1024;  // BLOCK in grid_scan.comp
+  static constexpr uint32_t kScanBlock = 1024;  // see pbf_common.glsl
 
   // ---- PBF tunables (M4) ----
   // h = smoothing radius == grid CELL size. numCells ~= (domain/h)^3, so do NOT

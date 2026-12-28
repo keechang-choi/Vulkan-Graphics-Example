@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "pbf_common.glsl"
+#include "mixing.glsl"
 layout(local_size_x = 256) in;
 
 layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
@@ -15,10 +16,12 @@ layout(std430, set = 0, binding = 16) buffer SortedX { vec4 sx[]; };
 layout(std430, set = 0, binding = 6) readonly buffer Snapshot { uvec4 snap[]; };
 
 vec3 velNew(uint i) { return uintBitsToFloat(snap[i].xyz); }
-vec3 colorNew(uint i) {
+// Colour in mixing units, over mixMax (see packColor in pbf_velocity).
+vec3 mixNew(uint i) {
   uint c = snap[i].w;
-  return vec3(c & 2047u, (c >> 11) & 2047u, c >> 22) /
-         vec3(2047.0, 2047.0, 1023.0);
+  vec3 q = vec3(c & 2047u, (c >> 11) & 2047u, c >> 22) *
+           (1.0 / vec3(2047.0, 2047.0, 1023.0));
+  return q * q;
 }
 layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
   uint liveCount[];
@@ -66,7 +69,7 @@ void main() {
     rho += w;
     if (j != k) {
       xsph += (velNew(j) - vi) * w;
-      mixed += colorNew(j) * w;
+      mixed += mixNew(j) * w;
       mixedW += w;
       precise float r = sqrt(r2);
       if (r > 1e-6) cohesion -= cohesionKernel(r) * (rij / r);
@@ -121,10 +124,10 @@ void main() {
   p[i].pos.xyz = xi;
   // Pigment diffusion: touching paints blend inside the liquid.
   if (mixedW > 0.0) {
-    precise vec3 c0 = p[i].color.rgb;
+    precise vec3 c0 = toMix(p[i].color.rgb, u.mixMode, u.ksFloor, u.mixStrength);
     precise vec3 blended =
-        c0 + (mixed / mixedW - c0) * (1.0 - exp(-u.colorDiffusion * u.dt));
-    p[i].color.rgb = blended;
+        c0 + (mixed / mixedW * mixMax(u.mixMode, u.ksFloor, u.mixStrength) - c0) * (1.0 - exp(-u.colorDiffusion * u.dt));
+    p[i].color.rgb = fromMix(blended, u.mixMode, u.mixStrength);
   }
   // Drying (M6): a particle near the floor spends its wetness (pos.w, =1 at
   // emit) while it deposits. When wetness hits 0 it has given up all its paint

@@ -29,15 +29,7 @@ layout(push_constant) uniform Push {
 }
 pc;
 
-// hash-based RNG (PCG-style integer hash) for per-particle jitter.
-uint hash(uint x) {
-  x ^= x >> 16;
-  x *= 0x7feb352dU;
-  x ^= x >> 15;
-  x *= 0x846ca68bU;
-  x ^= x >> 16;
-  return x;
-}
+// hash-based RNG for per-particle jitter.
 float rnd(uint n) {
   return float(hash(n) & 0x00ffffffU) / float(0x01000000);
 }

@@ -3,6 +3,8 @@
 
 // Must match host kMaxParticles (1 << 18).
 const uint kMaxParticles = 262144u;
+// Cells per block of the prefix sum. Must match host kScanBlock.
+const uint kScanBlock = 1024u;
 
 struct Particle {
   vec4 pos;      // xyz position, w = wetness (<= 0: dried -> removed)
@@ -55,6 +57,8 @@ layout(std140, set = 0, binding = 1) uniform Ubo {
   float floorFriction;
   float colorDiffusion;
   float frameDt;  // whole simulated time of this frame (all substeps)
+  float mixStrength;  // see mixing.glsl
+  int accScale;   // canvas texels per accumulator texel, along one side
 }
 u;
 
@@ -112,7 +116,27 @@ bool insideTub(vec2 xz) {
   float rc = tubCorner();
   return distance(xz, clamp(xz, u.cmin.xz + rc, u.cmax.xz - rc)) <= rc + 5e-4;
 }
-// A canvas stamp touches ~1000 texels, so a particle saves up its paint and
+// Canvas tiles, one per workgroup of resolve.comp. deposit.comp marks the ones
+// it changes, all others keep their picture.
+const int kTileSize = 16;
+const uint kTileDirty = 1u;
+const uint kTilePainted = 2u;
+// Fixed-point sums must round to a whole number. Rounding down every time loses
+// a third of a bright colour's tiny K/S, so round up with the probability of the
+// remainder: right on average. `r` holds 4 random bytes.
+uvec4 ditherRound(vec4 x, uint r) {
+  vec4 t = vec4(uvec4(r, r >> 8, r >> 16, r >> 24) & 255u) / 256.0;
+  return uvec4(x + t);
+}
+uint hash(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352dU;
+  x ^= x >> 15;
+  x *= 0x846ca68bU;
+  x ^= x >> 16;
+  return x;
+}
+// A canvas stamp touches many texels, so a particle saves up its paint and
 // stamps every kStampPeriod frames, in turns, and when it dries up.
 const uint kStampPeriod = 8u;
 bool stampsIn(uint frame, uint id, float wetness) {

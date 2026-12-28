@@ -1,8 +1,10 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "mixing.glsl"
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
-layout(set = 0, binding = 1) uniform sampler2D fluidColor;
+layout(set = 0, binding = 1) uniform sampler2D fluidColor;  // a = wetness
 layout(set = 0, binding = 2) uniform SsfUbo {
   mat4 invProjection;
   vec4 lightDir;
@@ -17,8 +19,9 @@ layout(set = 0, binding = 4) uniform GlobalUbo {
   mat4 inverseView;
   vec4 canvasInfo;
   vec4 renderParams;
+  vec4 mixParams;  // x = mix mode, y = K/S floor, w = strength
 } g;
-layout(set = 0, binding = 5) uniform sampler2D fluidThickness;  // rgb*t, t
+layout(set = 0, binding = 5) uniform sampler2D fluidThickness;  // mixing units*t, t
 layout(set = 0, binding = 6) uniform sampler2D canvasTex;       // the painting
 
 // Always read at the centre of a pixel, and not every GPU can filter this format.
@@ -129,11 +132,16 @@ void main() {
             (0.25 * ssf.params1.y * abs(g.projection[1][1]) / z);
   const float tw[5] = float[](0.0625, 0.25, 0.375, 0.25, 0.0625);
   vec4 ct = vec4(0.0);
+  vec2 wetSum = vec2(0.0);  // of the front particles, blurred the same way
   for (int tj = -2; tj <= 2; ++tj)
-    for (int ti = -2; ti <= 2; ++ti)
-      ct += texture(fluidThickness, vUv + vec2(ti, tj) * to) * tw[ti + 2] *
-            tw[tj + 2];
-  vec3 base = (ct.a > 1e-6) ? clamp(ct.rgb / ct.a, 0.0, 1.0)
+    for (int ti = -2; ti <= 2; ++ti) {
+      vec2 at = vUv + vec2(ti, tj) * to;
+      float w = tw[ti + 2] * tw[tj + 2];
+      ct += texture(fluidThickness, at) * w;
+      if (readDepth(at) != 0.0) wetSum += vec2(texture(fluidColor, at).a, 1.0) * w;
+    }
+  float wet = wetSum.x / max(wetSum.y, 1e-6);
+  vec3 base = (ct.a > 1e-6) ? fromMix(ct.rgb / ct.a, int(g.mixParams.x), g.mixParams.w)
                             : texture(fluidColor, vUv).rgb;
   float thick = ct.a * ssf.params0.z;  // thicknessScale
 
@@ -163,13 +171,18 @@ void main() {
     // Thicker paint absorbs toward its own hue (deep core).
     vec3 pigment = base * exp(-(1.0 - base) * min(thick, 4.0) * 0.15);
     vec3 body = pigment * (ssf.params1.x + (1.0 - ssf.params1.x) * diff);
+    // Drying paint loses its gloss and its height bit by bit, until it looks
+    // like the flat, matt mark on the canvas. Then nothing jumps when the last
+    // of it is gone.
+    float gloss = smoothstep(0.0, 1.0, wet);
+    body = mix(base, body, gloss);
     // Thin films let the canvas through, so edges and fine threads fade out
     // instead of ending in a hard cut-out.
     // Pigment hides well: a sheet one particle thick is already ~70 % opaque.
-    float opacity = 1.0 - exp(-9.0 * thick);
+    float opacity = (1.0 - exp(-9.0 * thick)) * smoothstep(0.0, 0.15, wet);
     float fres = 0.04 + 0.96 * pow(1.0 - NdV, 5.0);
     col = mix(behind, body, opacity);
-    col = mix(col, refl, fres * opacity) + vec3(spec) * opacity;
+    col = mix(col, refl, fres * opacity * gloss) + vec3(spec) * opacity * gloss;
   }
   outColor = vec4(col, 1.0);
   gl_FragDepth = hwDepth(z);

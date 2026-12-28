@@ -1,9 +1,11 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "mixing.glsl"
 // Ellipsoid splat (see surface.comp). Locally the perspective rays through the
 // particle are parallel, so in the sheared coordinates (u, v, z), with (u, v)
 // the offset in the plane through the centre and z along the ray, the ellipsoid
 // is still an ellipsoid and its front surface has a closed form.
-layout(location = 2) in vec4 inCenter;
+layout(location = 2) in vec4 inCenter;  // w = wetness, 1 = fresh
 layout(location = 3) in vec4 inColor;
 layout(location = 4) in vec4 inShapeA;
 layout(location = 5) in vec4 inShapeB;
@@ -14,9 +16,10 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
   mat4 inverseView;
   vec4 canvasInfo;
   vec4 renderParams;  // x = size scale, y = target height px, z = max point px
+  vec4 mixParams;     // x = mix mode, y = K/S floor, z = hiding, w = strength
 } ubo;
 
-layout(location = 0) out vec3 vColor;
+layout(location = 0) flat out vec4 vMix;  // colour in mixing units, w = wetness
 layout(location = 1) flat out float vEyeZ;  // eye-space z of the centre
 layout(location = 2) flat out vec3 vInvS;   // outline: xx, xy, yy (sprite units)
 layout(location = 3) flat out vec3 vDepth;  // xy = depth slope, z = half depth^2
@@ -25,7 +28,9 @@ void main() {
   vec4 eye = ubo.view * vec4(inCenter.xyz, 1.0);
   gl_Position = ubo.projection * eye;
   gl_PointSize = 1.0;
-  vColor = inColor.rgb;
+  vMix = vec4(toMix(inColor.rgb, int(ubo.mixParams.x), ubo.mixParams.y,
+                    ubo.mixParams.w),
+              inCenter.w);
   vEyeZ = eye.z;
   vInvS = vec3(0.0);
   vDepth = vec3(0.0);

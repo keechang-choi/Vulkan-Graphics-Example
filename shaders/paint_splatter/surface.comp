@@ -105,7 +105,7 @@ void main() {
     shape = v * mat3(s.x * s.x, 0, 0, 0, s.y * s.y, 0, 0, 0, s.z * s.z) *
             transpose(v);
   }
-  p[i].predict = vec4(center, 0.0);
+  p[i].predict = vec4(center, clamp(p[i].pos.w, 0.0, 1.0));  // w = wetness
   p[i].shapeA = vec4(shape[0][0], shape[0][1], shape[0][2], shape[1][1]);
   p[i].shapeB = vec2(shape[1][2], shape[2][2]);
 }
