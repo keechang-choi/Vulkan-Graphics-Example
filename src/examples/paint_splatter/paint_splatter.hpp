@@ -50,18 +50,19 @@ static_assert(sizeof(GlobalUbo) == 240, "GlobalUbo std140 size");
 //   z=thicknessScale
 //                                w=mode (0=paint,1=water; slice 4)
 //   params1       vec4 -- 96  -- x=ambient y=thicknessBlur(world)
-//                                z=paint opacity per world unit of thickness
-//                                w=glassiness (from transparency)
 //   texel         vec4 -- 112 -- xy = 1/width,1/height of the fluid targets
-//                                112+16 = 128
+//   params2       vec4 -- 128 -- opacity per world unit of thickness of
+//                                x=opaque, y=transparent paint, z=opaqueness
+//                                128+16 = 144
 struct SsfUbo {
   glm::mat4 invProjection{1.f};
   glm::vec4 lightDir{0.f, -1.f, -0.3f, 0.f};
   glm::vec4 params0{32.f, 0.6f, 4.f, 0.f};
-  glm::vec4 params1{0.25f, 0.1f, 36.f, 0.f};
+  glm::vec4 params1{0.25f, 0.1f, 0.f, 0.f};
   glm::vec4 texel{0.f};
+  glm::vec4 params2{0.f};
 };
-static_assert(sizeof(SsfUbo) == 128, "SsfUbo std140 size");
+static_assert(sizeof(SsfUbo) == 144, "SsfUbo std140 size");
 
 // Particle: std430, 96 bytes (mirrored in
 // shaders/paint_splatter/pbf_common.glsl)
@@ -139,7 +140,8 @@ struct ComputeUbo {
   float frameDt;            // -- 188 -- simulated time of the whole frame
   float mixStrength;        // -- 192 -- see mixing.glsl
   int accScale;             // -- 196 -- canvas texels per accumulator texel
-  float pad[2];
+  float outlineAt;  // -- 200 -- concentration the dry outline is made for
+  float pad;
   // -- 208 --
 };
 static_assert(sizeof(ComputeUbo) == 208, "ComputeUbo std140 size");
@@ -482,6 +484,7 @@ private:
   std::optional<float> viscosityOverride, tensionOverride, frictionOverride,
       dryRateOverride, filmDepthOverride, dropSpeedOverride,
       transparencyOverride;
+  std::vector<float> concentrationOverride;  // per spoid, the last one repeats
   float filmDepth = 0.f;  // wet film on the canvas after a restart (world)
   glm::vec3 filmColor{0.93f, 0.72f, 0.16f};
   uint32_t emitSeedCounter = 1u;  // varies the rng seed per burst
@@ -564,7 +567,7 @@ private:
   // the canvas is cleared, as the sums cannot be converted.
   int accScale = 1;
   // Values the whole picture depends on, as of the last resolve.
-  glm::vec2 resolvedWith{0.f};
+  glm::vec3 resolvedWith{0.f};
   // Canvas accumulation-texture resolution. Allocated once at startup -> a
   // start-time-only setting (no live slider); set via --canvas-res.
   uint32_t kCanvasTexRes = 2048;
@@ -590,13 +593,8 @@ private:
   // like coloured glass instead of covering it.
   float transparency = 0.f;
   float hidingScale() const { return std::exp(-3.5f * transparency); }
-  // How far the liquid is drawn as transparent paint. Rises quickly, so that
-  // slightly transparent paint already keeps its strength when it dries.
-  float glassiness() const {
-    const float opaque = 1.f - transparency;
-    return 1.f - opaque * opaque * opaque;
-  }
-  float liquidOpacityPerDepth() const;
+  glm::vec4 liquidOpacity() const;  // SsfUbo::params2
+  float outlineConcentration() const;
   // Color-mixing mode: 0 = additive (RGB weighted average, light-mixing-like),
   // 1 = subtractive (optical-density glazing; darkens, can go black), 2 =
   // Kubelka-Munk pigment mixing (default; realistic, never black). Changing it

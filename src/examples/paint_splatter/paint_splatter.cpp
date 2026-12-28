@@ -78,6 +78,9 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--transparency", transparencyOverride,
                  "0 = opaque paint, 1 = barely tints what is below it")
       ->check(CLI::Range(0.f, 1.f));
+  app.add_option("--concentration", concentrationOverride,
+                 "pigment in the paint, 0..1, one value per spoid")
+      ->check(CLI::Range(0.f, 1.f));
   app.add_option("--pause-at", pauseAt, "pause at this simulated time (s)");
   app.add_flag("--hide-ui", hideUi, "start without the UI panel");
   app.add_option_function<std::string>(
@@ -449,6 +452,10 @@ void VgeExample::applyPreset(Preset preset) {
   if (filmDepthOverride) filmDepth = *filmDepthOverride;
   if (dropSpeedOverride)
     for (Spoid& s : spoids) s.emissionVelocity = *dropSpeedOverride;
+  if (!concentrationOverride.empty())
+    for (size_t i = 0; i < spoids.size(); i++)
+      spoids[i].concentration =
+          concentrationOverride[std::min(i, concentrationOverride.size() - 1)];
   const SpoidControlMode presetControl = control;
   control = controlOverride.value_or(control);
   if (spoidControlMode != control) setSpoidControlMode(control);
@@ -1049,7 +1056,7 @@ void VgeExample::createDescriptorPool() {
   // per frame -- slice 2 Task 2.4 added smoothed-depth, slice 3 Task 3.2
   // added thickness).
   poolSizes.emplace_back(vk::DescriptorType::eCombinedImageSampler,
-                         MAX_CONCURRENT_FRAMES * 7u);  // + frontDepthSets
+                         MAX_CONCURRENT_FRAMES * 8u);  // + frontDepthSets
   // Storage images per compute set: 1 canvas (binding 8) + 4 K/S accumulators
   // (11-14) + 1 dry layer (15) = 6, plus the slice-2 bilateral blur's 2
   // descriptor sets per frame (X: linearDepth->tmp, Y: tmp->smooth, X2:
@@ -1400,9 +1407,14 @@ void VgeExample::createFluidDepthPipeline() {
 // and additive blending into the single R16F thickness attachment. Reuses
 // pipelineLayout (set 0 = GlobalUbo) and renders into fluidThicknessFB's pass.
 void VgeExample::createFluidThicknessPipeline() {
-  vk::DescriptorSetLayoutBinding binding(
-      0, vk::DescriptorType::eCombinedImageSampler, 1,
-      vk::ShaderStageFlagBits::eFragment);
+  // Depth and concentration of the front surface.
+  std::array<vk::DescriptorSetLayoutBinding, 2> binding{
+      vk::DescriptorSetLayoutBinding(0,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     1, vk::ShaderStageFlagBits::eFragment),
+      vk::DescriptorSetLayoutBinding(1,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     1, vk::ShaderStageFlagBits::eFragment)};
   frontDepthSetLayout = vk::raii::DescriptorSetLayout(
       device, vk::DescriptorSetLayoutCreateInfo({}, binding));
   std::array<vk::DescriptorSetLayout, 2> setLayouts{*descriptorSetLayout,
@@ -1663,14 +1675,14 @@ void VgeExample::createFluidComposite() {
       vk::raii::Pipeline(device, pipelineCache, graphicsPipelineCI);
 }
 
-// Opacity is 1 - exp(-this * thickness in world units). Opaque paint has a
+// Opacity is 1 - exp(-this * pigment depth in world units). Opaque paint has a
 // value of its own that makes one layer of particles hide well. The more
-// transparent the paint, the more its density shows, and then the liquid must
-// be as dense as the mark it leaves: the canvas sums depositStrength over the
-// particles of a layer, each spread by the stamp of deposit.comp, whose
-// integral is 0.3 pi radius^2. The liquid is drawn thicker than it is, as the
-// ellipsoids overlap (radius in fluid_depth.vert).
-float VgeExample::liquidOpacityPerDepth() const {
+// transparent or watery the paint, the more its density shows, and then the
+// liquid must be as dense as the mark it leaves: the canvas sums
+// depositStrength over the particles of a layer, each spread by the stamp of
+// deposit.comp, whose integral is 0.3 pi radius^2. The liquid is drawn thicker
+// than it is, as the ellipsoids overlap (radius in fluid_depth.vert).
+glm::vec4 VgeExample::liquidOpacity() const {
   const float particlesPerVolume = 1.f / (0.03f * 0.03f * 0.03f);
   const float texel = kCanvasWorld / static_cast<float>(kCanvasTexRes);
   const float radius = glm::clamp(depositRadius, texel, 48.f * texel);
@@ -1680,7 +1692,19 @@ float VgeExample::liquidOpacityPerDepth() const {
   const float dried = coverageK * depositStrength * particlesPerVolume * 0.3f *
                       glm::pi<float>() * radius * radius / drawnVolume;
   const float opaque = 9.f * fluidThicknessScale;
-  return glm::mix(opaque, dried, glassiness()) * hidingScale();
+  // Falls quickly, so that slightly transparent paint already keeps its
+  // strength when it dries.
+  const float opaqueness = std::pow(1.f - transparency, 3.f);
+  return {opaque * hidingScale(), dried * hidingScale(), opaqueness, 0.f};
+}
+
+// The outline of a dry mark is a contour of the summed pigment. One value for
+// the whole canvas, so the most watery paint decides: the edge of a strong one
+// next to it gets a little wider, instead of the watery one breaking up.
+float VgeExample::outlineConcentration() const {
+  float lowest = 1.f;
+  for (const Spoid& s : spoids) lowest = std::min(lowest, s.concentration);
+  return std::max(lowest, 0.02f);
 }
 
 // Fills and uploads this frame's SsfUbo: inverse projection (for view-space
@@ -1700,9 +1724,9 @@ void VgeExample::updateSsfUbo() {
                          fluidDiffuseWrap);  // xyz view space, w = diffuse wrap
   u.params0 = glm::vec4(fluidSpecPower, fluidSpecStrength, fluidThicknessScale,
                         static_cast<float>(fluidWaterMode ? 1 : 0));
-  u.params1 =
-      glm::vec4(fluidAmbient, fluidThicknessBlur * kParticleSpacing / 0.03f,
-                liquidOpacityPerDepth(), glassiness());
+  u.params1 = glm::vec4(
+      fluidAmbient, fluidThicknessBlur * kParticleSpacing / 0.03f, 0.f, 0.f);
+  u.params2 = liquidOpacity();
   u.texel = glm::vec4(1.f / fluidFB.width, 1.f / fluidFB.height,
                       (renderMode == RenderMode::FluidDepthDebug) ? 1.f : 0.f,
                       fluidDebugNormals ? 1.f : 0.f);
@@ -1797,6 +1821,9 @@ void VgeExample::writeFluidDescriptors() {
     imageInfos.push_back(fluidFB.color[i]->descriptorImageInfo(
         *fluidSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
     writeDescriptorSets.emplace_back(*ssfDescriptorSets[i], 1, 0,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     imageInfos.back());
+    writeDescriptorSets.emplace_back(*frontDepthSets[i], 1, 0,
                                      vk::DescriptorType::eCombinedImageSampler,
                                      imageInfos.back());
     bufferInfos.push_back(ssfUboBuffers[i]->descriptorInfo());
@@ -3143,6 +3170,7 @@ void VgeExample::updateComputeUbo() {
   compute.ubo.ksFloor = ksFloor;            // KM pigment reflectance floor
   compute.ubo.paintSetRate = paintSetRate;  // wet->dry settle rate (all modes)
   compute.ubo.accScale = accScale;
+  compute.ubo.outlineAt = outlineConcentration();
   compute.ubo.mixStrength = mixStrength;
   compute.ubo.confineToCanvas = confineToCanvas ? 1.f : 0.f;  // x/z wall clamp
   // Tub rim height in ABSOLUTE world units above the floor. Clamp just under
@@ -3810,7 +3838,8 @@ void VgeExample::buildCommandBuffers() {
           nullptr, preBarriers);
     }
     // These sliders change the whole picture, not only where paint lands.
-    if (const glm::vec2 now(coverageK * hidingScale(), maxDensity);
+    if (const glm::vec3 now(coverageK * hidingScale(), maxDensity,
+                            outlineConcentration());
         now != resolvedWith) {
       resolvedWith = now;
       drawCmdBuffers[currentFrameIndex].fillBuffer(tileBuffer->getBuffer(), 0,
@@ -4432,6 +4461,10 @@ void VgeExample::onUpdateUIOverlay() {
       edited(ImGui::DragFloat("concentration", &s.concentration, 0.005f, 0.f,
                               1.f, "%.3f"),
              &Spoid::concentration);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Pigment in the liquid. Watery paint is pale, lets what is below\n"
+            "through and hardly tints a stronger one. For new paint.");
       edited(ImGui::ColorEdit3("color", &s.color.x), &Spoid::color);
       if (spoidControlMode == SpoidControlMode::Pendulum) {
         edited(

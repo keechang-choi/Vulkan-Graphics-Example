@@ -9,7 +9,8 @@ layout(local_size_x = 256) in;
 // doing both in one dispatch reads neighbours that may or may not have been
 // updated yet (a data race -> particle-order-dependent jitter). This pass
 // stores every recovered velocity (plus a colour snapshot for the pigment
-// diffusion) in deltaP, free once the solve is done; finalize then reads only that and writes only its own particle.
+// diffusion) in deltaP and sx.w, both free once the solve is done; finalize then
+// reads only those and writes only its own particle.
 
 layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle p[]; };
 // Predicted positions in cell order (w = lambda), indexed like sortedIds. The
@@ -37,5 +38,7 @@ void main() {
   if (k >= liveCount[0]) return;
   uint i = sortedIds[k];
   precise vec3 v = (sx[k].xyz - p[i].pos.xyz) / u.dt;
+  // The solver is done with lambda: its place carries the concentration.
+  sx[k].w = p[i].color.a;
   snap[k] = uvec4(floatBitsToUint(v), packColor(p[i].color.rgb));
 }

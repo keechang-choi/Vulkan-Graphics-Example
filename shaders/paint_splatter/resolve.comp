@@ -34,8 +34,9 @@ layout(set = 0, binding = 15, rgba8) uniform image2D dryCanvas;
 // their sum is a smooth field; extracting a contour from it (like a metaball
 // surface) gives one continuous outline instead of a union of visible discs. Inside it,
 // coverageK turns the amount of paint into opacity (thin layers stay sheer).
+// The sum counts pigment, so watery paint needs a lower contour.
 float coverage(float wS) {
-  return smoothstep(0.02, 0.10, wS) * (1.0 - exp(-u.coverageK * wS));
+  return smoothstep(0.02, 0.10, wS / u.outlineAt) * (1.0 - exp(-u.coverageK * wS));
 }
 
 // Mode-specific wet colour from accumulated quantity `a` (already /scale) and

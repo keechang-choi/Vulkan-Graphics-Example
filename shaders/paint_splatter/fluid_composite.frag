@@ -4,13 +4,15 @@
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
-layout(set = 0, binding = 1) uniform sampler2D fluidColor;  // a = wetness
+layout(set = 0, binding = 1) uniform sampler2D fluidColor;  // r = sqrt(concentration), a = wetness
 layout(set = 0, binding = 2) uniform SsfUbo {
   mat4 invProjection;
   vec4 lightDir;
   vec4 params0;   // x specPower y specStrength z thicknessScale w mode
-  vec4 params1;   // x ambient y thickness blur z opacity per depth w glassiness
+  vec4 params1;   // x ambient y thickness blur
   vec4 texel;     // xy = 1/w,1/h ; z = debug-depth-view flag
+  // Opacity per depth of x opaque and y transparent paint, z = 1 opaque .. 0 clear
+  vec4 params2;
 } ssf;
 layout(set = 0, binding = 3) uniform sampler2D fluidDepthSmooth;
 layout(set = 0, binding = 4) uniform GlobalUbo {
@@ -21,7 +23,7 @@ layout(set = 0, binding = 4) uniform GlobalUbo {
   vec4 renderParams;
   vec4 mixParams;  // x = mix mode, y = K/S floor, w = strength
 } g;
-layout(set = 0, binding = 5) uniform sampler2D fluidThickness;  // mixing units*t, t
+layout(set = 0, binding = 5) uniform sampler2D fluidThickness;  // mixing units*a, a = pigment
 layout(set = 0, binding = 6) uniform sampler2D canvasTex;       // the painting
 
 // Always read at the centre of a pixel, and not every GPU can filter this format.
@@ -132,18 +134,24 @@ void main() {
             (0.25 * ssf.params1.y * abs(g.projection[1][1]) / z);
   const float tw[5] = float[](0.0625, 0.25, 0.375, 0.25, 0.0625);
   vec4 ct = vec4(0.0);
-  vec2 wetSum = vec2(0.0);  // of the front particles, blurred the same way
+  // Wetness, concentration of the front particles, blurred the same way.
+  vec3 wetSum = vec3(0.0);
   for (int tj = -2; tj <= 2; ++tj)
     for (int ti = -2; ti <= 2; ++ti) {
       vec2 at = vUv + vec2(ti, tj) * to;
       float w = tw[ti + 2] * tw[tj + 2];
       ct += texture(fluidThickness, at) * w;
-      if (readDepth(at) != 0.0) wetSum += vec2(texture(fluidColor, at).a, 1.0) * w;
+      if (readDepth(at) != 0.0) {
+        vec4 front = texture(fluidColor, at);
+        wetSum += vec3(front.a, front.r * front.r, 1.0) * w;
+      }
     }
-  float wet = wetSum.x / max(wetSum.y, 1e-6);
+  float wet = wetSum.x / max(wetSum.z, 1e-6);
+  float conc = max(wetSum.y / max(wetSum.z, 1e-6), 1.0 / 255.0);
   vec3 base = (ct.a > 1e-6) ? fromMix(ct.rgb / ct.a, int(g.mixParams.x), g.mixParams.w)
-                            : texture(fluidColor, vUv).rgb;
-  float thick = ct.a * ssf.params0.z;  // thicknessScale
+                            : vec3(1.0);
+  float pigmentDepth = ct.a * ssf.params0.z;  // thicknessScale
+  float thick = pigmentDepth / conc;           // of the liquid itself
 
   vec3 H = normalize(L + V);
   // Floored: screen-space normals are unreliable at grazing angles, where the
@@ -161,7 +169,7 @@ void main() {
     // Vanishing films reflect nothing, which also hides the noisy normals at
     // the very rim of a puddle.
     float fres = (0.02 + 0.98 * pow(1.0 - NdV, 5.0)) * (1.0 - exp(-4.0 * thick));
-    vec3 trans = behind * exp(-(1.0 - base) * thick);
+    vec3 trans = behind * exp(-(1.0 - base) * pigmentDepth);
     col = mix(trans, refl, fres) + vec3(spec) * (1.0 - exp(-4.0 * thick));
   } else {
     // ---- Paint mode: pigmented glossy liquid. ----
@@ -169,7 +177,7 @@ void main() {
     float wrap = max(ssf.lightDir.w, 0.0);
     float diff = max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
     // Thicker paint absorbs toward its own hue (deep core).
-    vec3 pigment = base * exp(-(1.0 - base) * min(thick, 4.0) * 0.15);
+    vec3 pigment = base * exp(-(1.0 - base) * min(pigmentDepth, 4.0) * 0.15);
     vec3 body = pigment * (ssf.params1.x + (1.0 - ssf.params1.x) * diff);
     // Drying paint loses its gloss and its height bit by bit, until it looks
     // like the flat, matt mark on the canvas. Then nothing jumps when the last
@@ -179,13 +187,13 @@ void main() {
     // Thin films let the canvas through, so edges and fine threads fade out
     // instead of ending in a hard cut-out.
     // Pigment hides well: a sheet one particle thick is already ~70 % opaque.
-    // Transparent paint does not (see liquidOpacityPerDepth on the host).
-    float glassy = ssf.params1.w;
+    // Transparent and watery paint does not (see liquidOpacity on the host).
+    float glassy = 1.0 - ssf.params2.z * conc * conc;
     float rim = smoothstep(0.0, 0.15, wet);
     // Then the amount matters: measured across the film, not along the view, and
     // without what has already gone into the canvas.
     float depth = ct.a * mix(1.0, NdV * wet, glassy);
-    float opacity = (1.0 - exp(-ssf.params1.z * depth)) * rim;
+    float opacity = (1.0 - exp(-mix(ssf.params2.x, ssf.params2.y, glassy) * depth)) * rim;
     // However little it hides, its surface is as glossy as that of water.
     float film = mix(opacity, (1.0 - exp(-4.0 * thick)) * rim, glassy);
     float fres = 0.04 + 0.96 * pow(1.0 - NdV, 5.0);

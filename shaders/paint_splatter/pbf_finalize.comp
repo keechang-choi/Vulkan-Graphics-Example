@@ -60,6 +60,7 @@ void main() {
   precise vec3 cohesion = vec3(0.0);
   precise vec3 mixed = vec3(0.0);
   precise float mixedW = 0.0;
+  precise float mixedPigment = 0.0;
   precise float rho = 0.0;
   FOR_NEIGHBOURS(xi, ci, j) {
     precise vec3 rij = xi - sx[j].xyz;
@@ -69,7 +70,9 @@ void main() {
     rho += w;
     if (j != k) {
       xsph += (velNew(j) - vi) * w;
-      mixed += mixNew(j) * w;
+      precise float pigment = sx[j].w * w;  // w = concentration by now
+      mixed += mixNew(j) * pigment;
+      mixedPigment += pigment;
       mixedW += w;
       precise float r = sqrt(r2);
       if (r > 1e-6) cohesion -= cohesionKernel(r) * (rij / r);
@@ -122,12 +125,21 @@ void main() {
   p[i].vel.xyz = vi;
   p[i].vel.w = rho / u.rho0;  // density ratio (debug visualization)
   p[i].pos.xyz = xi;
-  // Pigment diffusion: touching paints blend inside the liquid.
+  // Pigment diffusion: touching paints blend inside the liquid, by the amount of
+  // pigment, not of liquid: a watery paint hardly tints a strong one. The
+  // concentration evens out the same way.
   if (mixedW > 0.0) {
     precise vec3 c0 = toMix(p[i].color.rgb, u.mixMode, u.ksFloor, u.mixStrength);
-    precise vec3 blended =
-        c0 + (mixed / mixedW * mixMax(u.mixMode, u.ksFloor, u.mixStrength) - c0) * (1.0 - exp(-u.colorDiffusion * u.dt));
-    p[i].color.rgb = fromMix(blended, u.mixMode, u.mixStrength);
+    precise float rate = 1.0 - exp(-u.colorDiffusion * u.dt);
+    precise float own = p[i].color.a * (1.0 - rate);
+    precise float got = mixedPigment / mixedW * rate;
+    if (own + got > 1e-6) {
+      precise vec3 c1 = mixed / max(mixedPigment, 1e-6) *
+                        mixMax(u.mixMode, u.ksFloor, u.mixStrength);
+      precise vec3 blended = c0 + (c1 - c0) * (got / (own + got));
+      p[i].color.rgb = fromMix(blended, u.mixMode, u.mixStrength);
+    }
+    p[i].color.a = own + got;
   }
   // Drying (M6): a particle near the floor spends its wetness (pos.w, =1 at
   // emit) while it deposits. When wetness hits 0 it has given up all its paint

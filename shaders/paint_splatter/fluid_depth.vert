@@ -23,6 +23,7 @@ layout(location = 0) flat out vec4 vMix;  // colour in mixing units, w = wetness
 layout(location = 1) flat out float vEyeZ;  // eye-space z of the centre
 layout(location = 2) flat out vec3 vInvS;   // outline: xx, xy, yy (sprite units)
 layout(location = 3) flat out vec3 vDepth;  // xy = depth slope, z = half depth^2
+layout(location = 4) flat out float vConcentration;  // pigment in the liquid
 
 void main() {
   vec4 eye = ubo.view * vec4(inCenter.xyz, 1.0);
@@ -31,6 +32,7 @@ void main() {
   vMix = vec4(toMix(inColor.rgb, int(ubo.mixParams.x), ubo.mixParams.y,
                     ubo.mixParams.w),
               inCenter.w);
+  vConcentration = inColor.a;
   vEyeZ = eye.z;
   vInvS = vec3(0.0);
   vDepth = vec3(0.0);
