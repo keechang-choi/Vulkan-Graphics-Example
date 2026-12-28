@@ -27,8 +27,8 @@ tracer. Each gets its own design.
 - A lesson about automatic differentiation in Slang, for someone who knows
   `loss.backward()` in PyTorch.
 
-Not goals: the best possible compression, Python, large networks, a web version
-(float atomics are missing there), and following the chapters of a book.
+Not goals: the best possible compression, Python, large networks, and a web
+version (float atomics are missing there).
 
 ## Approaches
 
