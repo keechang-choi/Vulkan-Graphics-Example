@@ -122,11 +122,11 @@ bool VgeExample::comparing() const {
 void VgeExample::initVulkan() {
   cloud = opts.file.empty()
               ? createCloud(opts.scene, opts.count, getAssetsPath())
-              : loadCloud(opts.file);
+              : vgeu::loadCloud(opts.file);
   count = static_cast<uint32_t>(cloud.gaussians.size());
   if (count == 0) throw std::runtime_error("There are no Gaussians.");
   std::cout << count << " Gaussians" << std::endl;
-  if (!opts.save.empty()) saveCloud(opts.save, cloud);
+  if (!opts.save.empty()) vgeu::saveCloud(opts.save, cloud);
   if (opts.camera.size() == 6) {
     cloud.eye = {opts.camera[0], opts.camera[1], opts.camera[2]};
     cloud.target = {opts.camera[3], opts.camera[4], opts.camera[5]};

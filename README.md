@@ -218,3 +218,9 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - the same scene in six ways: centers, solid ellipses, unsorted, sorted by the CPU, sorted by the GPU (radix sort), stochastic
 - colors that depend on the direction (spherical harmonics), and what blur does to small Gaussians
 - docs: [18_gaussian_splatting.md](docs/18_gaussian_splatting.md)
+
+### [radiance_fields](src/examples/radiance_fields)
+- a 3D scene learned from photos with known cameras, which `path_tracer --photos` takes: a network of position and direction (NeRF), a hash grid with a small network, and 3D Gaussians with a differentiable rasterizer
+- measured on photos that were not used for the training
+- the picture appears coarse while the camera moves and gets finer when it rests
+- docs: [19_radiance_fields.md](docs/19_radiance_fields.md)

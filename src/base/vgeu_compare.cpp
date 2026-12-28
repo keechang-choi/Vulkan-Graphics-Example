@@ -19,7 +19,8 @@ GpuTimer::GpuTimer(const vk::raii::PhysicalDevice& physicalDevice,
       period(physicalDevice.getProperties().limits.timestampPeriod * 1e-6f),
       queries(sections + 1),
       written(framesInFlight),
-      times(sections) {}
+      times(sections),
+      latest(sections) {}
 
 void GpuTimer::read(uint32_t frame) {
   if (!written[frame]) return;
@@ -35,6 +36,7 @@ void GpuTimer::read(uint32_t frame) {
     now[i] = static_cast<float>(stamps[i + 1] - stamps[i]) * period;
     times[i] += (now[i] - times[i]) * weight;
   }
+  latest = now;
   constexpr size_t kRecent = 512;
   if (recent.size() < kRecent)
     recent.push_back(std::move(now));

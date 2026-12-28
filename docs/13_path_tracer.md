@@ -113,6 +113,18 @@ path_tracer --headless --step 7 --width 1920 --height 1080 --samples 4096 --samp
 path_tracer --headless --step 5 --show-paths 480 540 --move-camera 3.4 -2.0 -3.2 0 -0.9 -0.4 --width 960 --height 600 --frames 256 --screenshot paths.png
 ```
 
+### 학습용 사진
+
+[radiance_fields](19_radiance_fields.md)가 배울 사진을 찍는다.
+
+```
+path_tracer --headless --width 400 --height 400 --photos out/photos
+```
+
+- 장면 `table`(식탁 위의 모델들)을 위쪽 반구에 고르게 놓은 카메라 72대(`--photo-count`)로 찍는다. 아홉 장마다 한 장은 시험용이다. 한 장에 512샘플, 전체 1분쯤 걸린다.
+- `cameras.txt`에 사진마다 `이름 train|test tan(가로 화각/2) tan(세로 화각/2)`와 카메라→월드 행렬 3×4를 행 순서로 쓴다. 픽셀의 광선 방향은 `R · (x tan, y tan, 1)`이고 x, y는 -1~1, y는 아래로 간다.
+- 하늘은 빛을 주지만 사진에는 검게 나온다(`--black-sky`). 배경이 무한히 멀면 유한한 상자에 담을 수 없기 때문이다.
+
 ## 실시간 렌더링 (8단계)
 
 ```

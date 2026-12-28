@@ -17,6 +17,12 @@ differentiated?
 | 4 | `inverse_rendering` | Material, light and shape (SDF) found from pictures | `pbr`, image based lighting | Known values are found again; ambiguous cases are shown as such |
 | 5 | `neural_path_tracing` | Cache of indirect light and a denoiser, trained while running | realtime mode of `path_tracer` | Error at equal time against the existing filter |
 
+## Status, 2026-12-29
+
+Stages 1, 2 and 3 are done. Stage 4 has a design
+(`2026-12-28-inverse-rendering-design.md`) and no code yet, stage 5 only the row
+in the table above. The branch is merged when all five are done.
+
 ## Shared parts
 
 Moved to `src/base` and `shaders/common` only when a second example needs them:

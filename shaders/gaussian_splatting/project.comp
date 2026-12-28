@@ -41,7 +41,7 @@ vec3 coefficient(uint gaussian, uint i) {
 }
 
 // Real spherical harmonics in the order and with the signs of 3DGS files.
-// cloud.cpp has the same.
+// vgeu_gaussians.cpp has the same.
 vec3 colorOf(uint gaussian, vec3 d) {
   float basis[16];
   basis[0] = 0.28209479;

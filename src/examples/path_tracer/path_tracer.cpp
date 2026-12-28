@@ -170,8 +170,7 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
     maxFrames = (*opts.targetSamples - 1) / opts.samplesPerFrame + 1;
   if (!opts.photos.empty()) {
     s.targetSamples = std::max(s.targetSamples, 1);
-    maxFrames = static_cast<uint32_t>(
-        opts.photoCount * ((s.targetSamples - 1) / opts.samplesPerFrame + 1));
+    maxFrames = std::numeric_limits<uint32_t>::max();  // see nextPhoto()
   }
 }
 
@@ -567,7 +566,10 @@ void VgeExample::nextPhoto() {
     for (int column = 0; column < 4; column++) file << " " << view[column][row];
   file << "\n";
   photo++;
-  if (photo < opts.photoCount) placePhotoCamera();
+  if (photo < opts.photoCount)
+    placePhotoCamera();
+  else
+    maxFrames = getSubmittedFrames();
 }
 
 void VgeExample::updateUniforms() {
