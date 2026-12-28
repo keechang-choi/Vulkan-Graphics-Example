@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "pbf_common.glsl"
+#include "mixing.glsl"
 layout(local_size_x = 256) in;
 
 // Velocity recovery, split out of pbf_finalize: v = (x* - x) / dt.
@@ -8,7 +9,8 @@ layout(local_size_x = 256) in;
 // doing both in one dispatch reads neighbours that may or may not have been
 // updated yet (a data race -> particle-order-dependent jitter). This pass
 // stores every recovered velocity (plus a colour snapshot for the pigment
-// diffusion) in deltaP, free once the solve is done; finalize then reads only that and writes only its own particle.
+// diffusion) in deltaP and sx.w, both free once the solve is done; finalize then
+// reads only those and writes only its own particle.
 
 layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle p[]; };
 // Predicted positions in cell order (w = lambda), indexed like sortedIds. The
@@ -20,7 +22,10 @@ layout(std430, set = 0, binding = 6) writeonly buffer Snapshot {
   uvec4 snap[];  // xyz = velocity bits, w = packed colour
 };
 
+// In mixing units, so finalize can average them as they are. The square root
+// spends the few bits on small values, where bright colours differ.
 uint packColor(vec3 c) {
+  c = sqrt(toMix(c, u.mixMode, u.ksFloor, u.mixStrength) / mixMax(u.mixMode, u.ksFloor, u.mixStrength));
   uvec3 q = uvec3(clamp(c, 0.0, 1.0) * vec3(2047.0, 2047.0, 1023.0) + 0.5);
   return q.x | (q.y << 11) | (q.z << 22);
 }
@@ -33,5 +38,7 @@ void main() {
   if (k >= liveCount[0]) return;
   uint i = sortedIds[k];
   precise vec3 v = (sx[k].xyz - p[i].pos.xyz) / u.dt;
+  // The solver is done with lambda: its place carries the concentration.
+  sx[k].w = p[i].color.a;
   snap[k] = uvec4(floatBitsToUint(v), packColor(p[i].color.rgb));
 }

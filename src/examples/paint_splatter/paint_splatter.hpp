@@ -36,9 +36,12 @@ struct GlobalUbo {
   glm::vec4 renderParams{1.f, 0.f, 0.f,
                          0.f};  // -- 208 -- x=particle size scale, y=target
                                 // height (px), z=max point size (px)
-  // -- 224 --
+  glm::vec4 mixParams{2.f, 0.f, 0.f,
+                      0.f};  // -- 224 -- x=mix mode, y=K/S floor,
+                             // z=hiding power (1/world unit), w=mix strength
+  // -- 240 --
 };
-static_assert(sizeof(GlobalUbo) == 224, "GlobalUbo std140 size");
+static_assert(sizeof(GlobalUbo) == 240, "GlobalUbo std140 size");
 
 // SsfUbo: std140, screen-space-fluid composite parameters.
 //   invProjection mat4 -- 0
@@ -46,18 +49,21 @@ static_assert(sizeof(GlobalUbo) == 224, "GlobalUbo std140 size");
 //   (p.37) params0       vec4 -- 80  -- x=specPower y=specStrength
 //   z=thicknessScale
 //                                w=mode (0=paint,1=water; slice 4)
-//   params1       vec4 -- 96  -- x=ambient y=thicknessBlur(world) z=(unused)
-//                                w=blurDepthSigma
+//   params1       vec4 -- 96  -- x=ambient y=thicknessBlur(world)
 //   texel         vec4 -- 112 -- xy = 1/width,1/height of the fluid targets
-//                                112+16 = 128
+//   params2       vec4 -- 128 -- opacity per world unit of thickness of
+//                                x=opaque, y=transparent paint, z=opaqueness,
+//                                w=gloss of the wet paint
+//                                128+16 = 144
 struct SsfUbo {
   glm::mat4 invProjection{1.f};
   glm::vec4 lightDir{0.f, -1.f, -0.3f, 0.f};
   glm::vec4 params0{32.f, 0.6f, 4.f, 0.f};
-  glm::vec4 params1{0.25f, 0.1f, 100.f, 2.f};
+  glm::vec4 params1{0.25f, 0.1f, 0.f, 0.f};
   glm::vec4 texel{0.f};
+  glm::vec4 params2{0.f};
 };
-static_assert(sizeof(SsfUbo) == 128, "SsfUbo std140 size");
+static_assert(sizeof(SsfUbo) == 144, "SsfUbo std140 size");
 
 // Particle: std430, 96 bytes (mirrored in
 // shaders/paint_splatter/pbf_common.glsl)
@@ -80,7 +86,7 @@ struct Particle {
 };
 static_assert(sizeof(Particle) == 96, "Particle std430 size");
 
-// ComputeUbo: std140, 192 bytes. Shared by every PBF compute pass (mirrored in
+// ComputeUbo: std140, 208 bytes. Shared by every PBF compute pass (mirrored in
 // shaders/paint_splatter/pbf_common.glsl).
 struct ComputeUbo {
   float dt;                // -- 0  -- substep dt
@@ -133,9 +139,15 @@ struct ComputeUbo {
   float floorFriction;      // -- 180 -- tangential drag near the floor (/s)
   float colorDiffusion;     // -- 184 -- pigment mixing rate in the liquid (/s)
   float frameDt;            // -- 188 -- simulated time of the whole frame
-  // -- 192 --
+  float mixStrength;        // -- 192 -- see mixing.glsl
+  int accScale;             // -- 196 -- canvas texels per accumulator texel
+  float outlineAt;  // -- 200 -- concentration the dry outline is made for
+  float relief;     // -- 204 -- height of dry paint per unit of pigment
+  float rim;        // -- 208 -- extra pigment at the edge of dry paint
+  float pad[3];
+  // -- 224 --
 };
-static_assert(sizeof(ComputeUbo) == 192, "ComputeUbo std140 size");
+static_assert(sizeof(ComputeUbo) == 224, "ComputeUbo std140 size");
 
 // EmitPush: push constant for the emit pass (M5). One dispatch per droplet
 // burst; the host computes baseIndex (append-only live count) so no GPU atomic
@@ -369,8 +381,35 @@ private:
       "default",    "ribbon",   "rosette", "lissajous",
       "filled-box", "overflow", "crown"};
   void applyPreset(Preset preset);
+  // What the paint is made of, on top of any scene. Values are starting points,
+  // found by eye.
+  struct PaintKind {
+    const char* name;
+    float transparency;
+    float concentration;
+    float viscosity;  // < 0: as the scene has it
+    float drying;     // times the speed of the scene
+    float gloss;      // while wet
+    // Part of the poured thickness that is left when it is dry. Water and
+    // thinner evaporate; the oil itself hardens and keeps its volume.
+    float relief;
+    float rim;  // darker edge of the dry paint
+  };
+  static constexpr PaintKind kPaintKinds[] = {
+      {"plain", 0.f, 1.f, -1.f, 1.f, 1.f, 0.f, 0.f},
+      {"watercolor", 0.35f, 0.35f, 0.03f, 1.5f, 1.f, 0.f, 1.f},
+      {"gouache", 0.f, 1.f, 0.2f, 1.5f, 0.35f, 0.f, 0.f},
+      {"acrylic", 0.15f, 1.f, 0.25f, 1.5f, 0.8f, 0.3f, 0.f},
+      {"oil", 0.05f, 1.f, 0.5f, 0.15f, 1.1f, 0.5f, 0.f},
+      {"ink", 0.25f, 1.f, 0.01f, 2.f, 0.8f, 0.f, 0.3f},
+  };
+  void applyPaintKind();
+  int paintKind = 0;
+  float sceneViscosity = 0.05f, sceneDryRate = 0.7f;  // before the kind
   int presetUi = 0;
-  int pendingPreset = -1;    // applied at the start of the next frame
+  // Applied at the start of the next frame. Also at startup without --preset:
+  // applyPreset is where the values of the command line take effect.
+  int pendingPreset = 0;
   void restartSimulation();  // waitIdle + reseed + reset sync bootstrap
   void createParticlePipeline();
   void createFluidDepthPipeline();
@@ -439,6 +478,7 @@ private:
     kStampSimEnd,
     kStampSurface,
     kStampDrawBegin,
+    kStampDeposit,
     kStampCanvas,
     kStampSplats,
     kStampBlur,
@@ -453,7 +493,8 @@ private:
   struct {
     float grid = 0.f, solve = 0.f, finalize = 0.f;  // one substep
     float sim = 0.f, surface = 0.f;
-    float canvas = 0.f, splats = 0.f, blur = 0.f, composite = 0.f;
+    float deposit = 0.f, canvas = 0.f, splats = 0.f, blur = 0.f,
+          composite = 0.f;
     int substeps = 0;
   } gpuMs;
   bool stopWhenFull = true;  // with confineToCanvas: pour only up to the rim
@@ -469,7 +510,9 @@ private:
   bool cycleBurstColor = false;  // every auto-burst takes the next colour
   int burstIndex = 0;
   std::optional<float> viscosityOverride, tensionOverride, frictionOverride,
-      dryRateOverride, filmDepthOverride, dropSpeedOverride;
+      dryRateOverride, filmDepthOverride, dropSpeedOverride,
+      transparencyOverride;
+  std::vector<float> concentrationOverride;  // per spoid, the last one repeats
   float filmDepth = 0.f;  // wet film on the canvas after a restart (world)
   glm::vec3 filmColor{0.93f, 0.72f, 0.16f};
   uint32_t emitSeedCounter = 1u;  // varies the rng seed per burst
@@ -544,6 +587,15 @@ private:
   // fraction of the wet colour here (paintSetRate) and decays the accumulators
   // accordingly; the displayed canvas = remaining wet over this. Cleared white.
   std::unique_ptr<vgeu::VgeuImage> dryCanvasImage;
+  // State of each canvas tile (kTileSize in pbf_common.glsl), so that
+  // resolve.comp only works where the picture changes.
+  static constexpr uint32_t kTileSize = 16;
+  std::unique_ptr<vgeu::VgeuBuffer> tileBuffer;
+  // Wide stamps are summed at 1/2, 1/4 .. of the canvas resolution. Set when
+  // the canvas is cleared, as the sums cannot be converted.
+  int accScale = 1;
+  // Values the whole picture depends on, as of the last resolve.
+  std::array<float, 5> resolvedWith{};
   // Canvas accumulation-texture resolution. Allocated once at startup -> a
   // start-time-only setting (no live slider); set via --canvas-res.
   uint32_t kCanvasTexRes = 2048;
@@ -564,6 +616,18 @@ private:
   // repeated coverage reaches the paint's masstone (never black).
   float densityScale = 1.0e5f;
   float coverageK = 4.0f;
+  // 0 = opaque paint, 1 = barely tints. One knob for the liquid and the canvas:
+  // scales how much both hide, and lets the liquid filter what is behind it
+  // like coloured glass instead of covering it.
+  float transparency = 0.f;
+  float relief = 0.f, rim = 0.f;  // of the dry paint, see PaintKind
+  // What a unit of depositStrength, summed over a layer of paint one world unit
+  // thick, adds to a canvas texel.
+  float pigmentSumPerDepth() const;
+  float wetGloss = 1.f;  // reflections of the wet paint, 1 = like water
+  float hidingScale() const { return std::exp(-3.5f * transparency); }
+  glm::vec4 liquidOpacity() const;  // SsfUbo::params2
+  float outlineConcentration() const;
   // Color-mixing mode: 0 = additive (RGB weighted average, light-mixing-like),
   // 1 = subtractive (optical-density glazing; darkens, can go black), 2 =
   // Kubelka-Munk pigment mixing (default; realistic, never black). Changing it
@@ -572,6 +636,11 @@ private:
   float maxDensity = 8.0f;  // subtractive-mode (mode 1) resolve density clamp
   float ksFloor = 0.12f;    // KM (mode 2) per-channel reflectance floor: raises
                             // pure complementary mixes off black (vividness)
+  // KM: 1 = full pigment model, complementary colours mix to a dark grey-brown;
+  // lower = brighter, more colourful mixtures. The canvas sums hold units of
+  // the applied value, so a new one from the slider clears the canvas.
+  float mixStrength = 0.5f;
+  float mixStrengthUi = 0.5f;
   // Wet->dry settle rate (per second), common to all mix modes. 0 = paint never
   // dries (legacy: everything mixes forever). >0 = paint settles onto a dry
   // layer that new strokes cover instead of mix (older paint stops mixing).
@@ -686,6 +755,8 @@ private:
   int fluidBlurMaxRadius = 64;         // screen-space tap clamp
   // Wrapped diffuse (Green p.37): soften the terminator. 0 = plain Lambert.
   float fluidDiffuseWrap = 0.3f;
+  // Paint this deep below the surface shows through at 1/e (world units).
+  static constexpr float kPaintHidingDepth = 0.05f;
   // Thickness blur radius in world units (Green p.45): smooths the absorption
   // shading so per-particle thickness discs don't seam. 0 disables.
   float fluidThicknessBlur = 0.08f;
@@ -742,6 +813,11 @@ private:
   // offscreen fluid thickness pass: imposter spheres, additive, depth off
   // (slice 3, Task 3.1)
   vk::raii::Pipeline fluidThicknessPipeline = nullptr;
+  // Set 1 of the thickness pass: the depth of the front surface. Not in set 0,
+  // which is also bound while that depth is being drawn.
+  vk::raii::DescriptorSetLayout frontDepthSetLayout = nullptr;
+  vk::raii::PipelineLayout fluidThicknessPipelineLayout = nullptr;
+  std::vector<vk::raii::DescriptorSet> frontDepthSets;
 
   enum class RenderMode : int {
     Sprite = 0,       // legacy flat point sprites (debug)
@@ -924,21 +1000,20 @@ private:
     // compute pipelineLayout (binding 8 canvas + 11-13 density). Dispatched on
     // the GRAPHICS queue right after deposit (see buildCommandBuffers).
     vk::raii::Pipeline resolve = nullptr;
+    vk::raii::Pipeline decay = nullptr;  // resolve.comp, PASS 1
   } compute;
 
   // ---- neighbor grid (per-frame; rebuilt every substep) ----
   // cellCount[numCells], cellStart[numCells+1] (exclusive prefix sum),
-  // cellOffset[numCells+1] (mutable copy advanced during scatter),
   // sortedIds[kMaxParticles], deltaP[kMaxParticles] (PBF position correction).
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> cellCountBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> cellStartBuffers;
-  std::vector<std::unique_ptr<vgeu::VgeuBuffer>> cellOffsetBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> sortedIdBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> sortedXBuffers;
   std::vector<std::unique_ptr<vgeu::VgeuBuffer>> deltaPBuffers;
   glm::ivec3 gridDim{0};
   uint32_t numCells = 0;
-  static constexpr uint32_t kScanBlock = 1024;  // BLOCK in grid_scan.comp
+  static constexpr uint32_t kScanBlock = 1024;  // see pbf_common.glsl
 
   // ---- PBF tunables (M4) ----
   // h = smoothing radius == grid CELL size. numCells ~= (domain/h)^3, so do NOT

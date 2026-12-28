@@ -4,7 +4,10 @@
 layout(local_size_x = 256) in;
 
 layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
-layout(std430, set = 0, binding = 4) buffer CellOffset { uint cellOffset[]; };
+layout(std430, set = 0, binding = 2) buffer CellCount { uint cellCount[]; };
+layout(std430, set = 0, binding = 3) readonly buffer CellStart {
+  uint cellStart[];
+};
 // Unordered cell lists (aliases deltaP, unused while the grid is built).
 layout(std430, set = 0, binding = 6) buffer CellList { uint cellList[]; };
 layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
@@ -15,6 +18,8 @@ void main() {
   uint i = gl_GlobalInvocationID.x;
   if (i >= liveCount[0]) return;
   uint cell = cellIndex(cellCoord(p[i].predict.xyz));
-  uint idx = atomicAdd(cellOffset[cell], 1u);
-  cellList[idx] = i;  // atomic order: grid_order.comp makes it repeatable
+  // Fill the cell from its end by counting down. That leaves every count at
+  // zero for the next substep, so the big, mostly empty grid is never cleared.
+  uint left = atomicAdd(cellCount[cell], 0xffffffffu);  // - 1
+  cellList[cellStart[cell] + left - 1u] = i;  // atomic order: grid_order.comp makes it repeatable
 }
