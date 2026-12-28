@@ -1,6 +1,6 @@
 # Neural rendering, stage 1: fitting one image
 
-Status: waiting for approval.
+Status: approved 2026-12-28. The other stages: `2026-12-28-neural-rendering-roadmap.md`.
 
 ## Why
 
