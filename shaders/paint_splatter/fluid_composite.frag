@@ -9,7 +9,7 @@ layout(set = 0, binding = 2) uniform SsfUbo {
   mat4 invProjection;
   vec4 lightDir;
   vec4 params0;   // x specPower y specStrength z thicknessScale w mode
-  vec4 params1;   // x ambient y zNear z zFar w blurDepthSigma
+  vec4 params1;   // x ambient y thickness blur z opacity per depth w glassiness
   vec4 texel;     // xy = 1/w,1/h ; z = debug-depth-view flag
 } ssf;
 layout(set = 0, binding = 3) uniform sampler2D fluidDepthSmooth;
@@ -179,10 +179,21 @@ void main() {
     // Thin films let the canvas through, so edges and fine threads fade out
     // instead of ending in a hard cut-out.
     // Pigment hides well: a sheet one particle thick is already ~70 % opaque.
-    float opacity = (1.0 - exp(-9.0 * thick)) * smoothstep(0.0, 0.15, wet);
+    // Transparent paint does not (see liquidOpacityPerDepth on the host).
+    float glassy = ssf.params1.w;
+    float rim = smoothstep(0.0, 0.15, wet);
+    // Then the amount matters: measured across the film, not along the view, and
+    // without what has already gone into the canvas.
+    float depth = ct.a * mix(1.0, NdV * wet, glassy);
+    float opacity = (1.0 - exp(-ssf.params1.z * depth)) * rim;
+    // However little it hides, its surface is as glossy as that of water.
+    float film = mix(opacity, (1.0 - exp(-4.0 * thick)) * rim, glassy);
     float fres = 0.04 + 0.96 * pow(1.0 - NdV, 5.0);
-    col = mix(behind, body, opacity);
-    col = mix(col, refl, fres * opacity * gloss) + vec3(spec) * opacity * gloss;
+    // Opaque paint covers, transparent paint filters like coloured glass. On white
+    // paper both leave the colour that resolve.comp gives the dry mark.
+    col = mix(mix(behind, body, opacity),
+              behind * mix(vec3(1.0), base, opacity), glassy);
+    col = mix(col, refl, fres * film * gloss) + vec3(spec) * film * gloss;
   }
   outColor = vec4(col, 1.0);
   gl_FragDepth = hwDepth(z);

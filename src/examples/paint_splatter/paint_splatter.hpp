@@ -38,7 +38,7 @@ struct GlobalUbo {
                                 // height (px), z=max point size (px)
   glm::vec4 mixParams{2.f, 0.f, 0.f,
                       0.f};  // -- 224 -- x=mix mode, y=K/S floor,
-                                // z=hiding power (1/world unit), w=mix strength
+                             // z=hiding power (1/world unit), w=mix strength
   // -- 240 --
 };
 static_assert(sizeof(GlobalUbo) == 240, "GlobalUbo std140 size");
@@ -49,15 +49,16 @@ static_assert(sizeof(GlobalUbo) == 240, "GlobalUbo std140 size");
 //   (p.37) params0       vec4 -- 80  -- x=specPower y=specStrength
 //   z=thicknessScale
 //                                w=mode (0=paint,1=water; slice 4)
-//   params1       vec4 -- 96  -- x=ambient y=thicknessBlur(world) z=(unused)
-//                                w=blurDepthSigma
+//   params1       vec4 -- 96  -- x=ambient y=thicknessBlur(world)
+//                                z=paint opacity per world unit of thickness
+//                                w=glassiness (from transparency)
 //   texel         vec4 -- 112 -- xy = 1/width,1/height of the fluid targets
 //                                112+16 = 128
 struct SsfUbo {
   glm::mat4 invProjection{1.f};
   glm::vec4 lightDir{0.f, -1.f, -0.3f, 0.f};
   glm::vec4 params0{32.f, 0.6f, 4.f, 0.f};
-  glm::vec4 params1{0.25f, 0.1f, 100.f, 2.f};
+  glm::vec4 params1{0.25f, 0.1f, 36.f, 0.f};
   glm::vec4 texel{0.f};
 };
 static_assert(sizeof(SsfUbo) == 128, "SsfUbo std140 size");
@@ -460,7 +461,8 @@ private:
   struct {
     float grid = 0.f, solve = 0.f, finalize = 0.f;  // one substep
     float sim = 0.f, surface = 0.f;
-    float deposit = 0.f, canvas = 0.f, splats = 0.f, blur = 0.f, composite = 0.f;
+    float deposit = 0.f, canvas = 0.f, splats = 0.f, blur = 0.f,
+          composite = 0.f;
     int substeps = 0;
   } gpuMs;
   bool stopWhenFull = true;  // with confineToCanvas: pour only up to the rim
@@ -476,7 +478,8 @@ private:
   bool cycleBurstColor = false;  // every auto-burst takes the next colour
   int burstIndex = 0;
   std::optional<float> viscosityOverride, tensionOverride, frictionOverride,
-      dryRateOverride, filmDepthOverride, dropSpeedOverride;
+      dryRateOverride, filmDepthOverride, dropSpeedOverride,
+      transparencyOverride;
   float filmDepth = 0.f;  // wet film on the canvas after a restart (world)
   glm::vec3 filmColor{0.93f, 0.72f, 0.16f};
   uint32_t emitSeedCounter = 1u;  // varies the rng seed per burst
@@ -555,8 +558,8 @@ private:
   // resolve.comp only works where the picture changes.
   static constexpr uint32_t kTileSize = 16;
   std::unique_ptr<vgeu::VgeuBuffer> tileBuffer;
-  // Wide stamps are summed at 1/2, 1/4 .. of the canvas resolution. Set when the
-  // canvas is cleared, as the sums cannot be converted.
+  // Wide stamps are summed at 1/2, 1/4 .. of the canvas resolution. Set when
+  // the canvas is cleared, as the sums cannot be converted.
   int accScale = 1;
   // Values the whole picture depends on, as of the last resolve.
   glm::vec2 resolvedWith{0.f};
@@ -580,6 +583,18 @@ private:
   // repeated coverage reaches the paint's masstone (never black).
   float densityScale = 1.0e5f;
   float coverageK = 4.0f;
+  // 0 = opaque paint, 1 = barely tints. One knob for the liquid and the canvas:
+  // scales how much both hide, and lets the liquid filter what is behind it
+  // like coloured glass instead of covering it.
+  float transparency = 0.f;
+  float hidingScale() const { return std::exp(-3.5f * transparency); }
+  // How far the liquid is drawn as transparent paint. Rises quickly, so that
+  // slightly transparent paint already keeps its strength when it dries.
+  float glassiness() const {
+    const float opaque = 1.f - transparency;
+    return 1.f - opaque * opaque * opaque;
+  }
+  float liquidOpacityPerDepth() const;
   // Color-mixing mode: 0 = additive (RGB weighted average, light-mixing-like),
   // 1 = subtractive (optical-density glazing; darkens, can go black), 2 =
   // Kubelka-Munk pigment mixing (default; realistic, never black). Changing it
@@ -589,8 +604,8 @@ private:
   float ksFloor = 0.12f;    // KM (mode 2) per-channel reflectance floor: raises
                             // pure complementary mixes off black (vividness)
   // KM: 1 = full pigment model, complementary colours mix to a dark grey-brown;
-  // lower = brighter, more colourful mixtures. The canvas sums hold units of the
-  // applied value, so a new one from the slider clears the canvas.
+  // lower = brighter, more colourful mixtures. The canvas sums hold units of
+  // the applied value, so a new one from the slider clears the canvas.
   float mixStrength = 0.5f;
   float mixStrengthUi = 0.5f;
   // Wet->dry settle rate (per second), common to all mix modes. 0 = paint never
