@@ -278,6 +278,17 @@ int Networks::checkPart(vk::DescriptorSet set, const Constants& values,
                       });
   const std::vector<float> slopes =
       read(*gradients, first * sizeof(float), count);
+  // One lesson that is not a number spoils all sums it is part of, and adam()
+  // leaves those out without a word.
+  const auto broken =
+      std::count_if(slopes.begin(), slopes.end(),
+                    [](float slope) { return !std::isfinite(slope); });
+  if (broken > 0) {
+    std::cout << (cache ? "cache: " : "filter: ") << broken
+              << " derivatives are not numbers" << std::endl;
+    clear(*gradients);
+    return static_cast<int>(broken);
+  }
   clear(*gradients);
 
   // Half of them from the grids, half from the layers. Numbers that matter:
@@ -343,7 +354,10 @@ int Networks::checkPart(vk::DescriptorSet set, const Constants& values,
             << " of " << wrong.size() << " derivatives are right, half within "
             << 100.f * wrong[wrong.size() / 2] << "%, worst "
             << 100.f * wrong.back() << "%" << std::endl;
-  return bad;
+  // A difference taken across the corner of a ReLU lies between two slopes.
+  // With one bright lesson there, a number or two miss. With a smooth function
+  // instead of the ReLU none does. A wrong formula misses nearly all of them.
+  return bad <= 2 ? 0 : bad;
 }
 
 int Networks::checkGradients(vk::DescriptorSet set, const Settings& settings) {

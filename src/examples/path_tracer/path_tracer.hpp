@@ -46,6 +46,7 @@ struct StepSettings {
   int maxBrightness = 0;      // of a sample, 0: no limit
   bool realtime = false;
   int history = 32;         // frames in the average over time, 0: off
+  int movingHistory = 8;    // the same where the picture moves
   int iterations = 5;       // of the filter over neighbors
   bool smoothEdges = true;  // temporal antialiasing
   bool cache = false;       // paths end early, a network knows the rest
@@ -76,7 +77,7 @@ struct Options {
   // Only from the command line
   std::string scene;
   std::optional<int> strategy, bounces, targetSamples, maxBrightness, history,
-      iterations;
+      movingHistory, iterations;
   std::optional<bool> importance, roulette, energy, clearShadows, smoothEdges,
       cache, learnedFilter;
   bool checkGradients = false;

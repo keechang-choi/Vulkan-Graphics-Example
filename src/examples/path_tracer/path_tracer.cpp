@@ -103,6 +103,9 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--history", opts.history,
                  "Step 8: frames in the average over time, 0: off")
       ->check(CLI::Range(0, 256));
+  app.add_option("--moving-history", opts.movingHistory,
+                 "Step 8: the same where the picture moves")
+      ->check(CLI::Range(1, 256));
   app.add_option("--iterations", opts.iterations,
                  "Step 8: passes of the filter over neighbors")
       ->check(CLI::Range(0, 6));
@@ -177,6 +180,7 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   s.clearShadows = opts.clearShadows.value_or(s.clearShadows);
   s.maxBrightness = opts.maxBrightness.value_or(s.maxBrightness);
   s.history = opts.history.value_or(s.history);
+  s.movingHistory = opts.movingHistory.value_or(s.movingHistory);
   s.iterations = opts.iterations.value_or(s.iterations);
   s.smoothEdges = opts.smoothEdges.value_or(s.smoothEdges);
   s.cache = opts.cache.value_or(s.cache);
@@ -696,8 +700,8 @@ void VgeExample::updateUniforms() {
     current.realtime =
         glm::uvec4(1, frameNumber, opts.show, hasHistory ? 1 : 0);
     const uint32_t i = 1 + frameNumber % 64;
-    current.jitter =
-        glm::vec4(halton(i, 2) - 0.5f, halton(i, 3) - 0.5f, 0.f, 0.f);
+    current.jitter = glm::vec4(halton(i, 2) - 0.5f, halton(i, 3) - 0.5f,
+                               static_cast<float>(s.movingHistory), 0.f);
     current.previousViewProjection = previousViewProjection;
     current.previousCamera = previousCamera;
     previousViewProjection = ubo.projection * ubo.view;
@@ -1068,6 +1072,7 @@ void VgeExample::onUpdateUIOverlay() {
                  "neighbors\0length of history\0variance\0normal\0color\0"
                  "light\0width of the filter\0only the cache\0");
     ImGui::SliderInt("frames in average", &s.history, 0, 128);
+    ImGui::SliderInt("frames in motion", &s.movingHistory, 1, 128);
     ImGui::SliderInt("passes over neighbors", &s.iterations, 0, 6);
     ImGui::Checkbox("smooth edges", &s.smoothEdges);
     ImGui::SliderFloat("orbit", &opts.orbit, -90.f, 90.f);

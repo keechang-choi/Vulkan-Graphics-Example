@@ -63,7 +63,7 @@ layout(std140, set = 0, binding = 2) uniform FrameUbo {
   // Only for real time
   mat4 previousViewProjection;
   vec4 previousCamera;
-  vec4 jitter;          // where in the pixel, the same for all pixels
+  vec4 jitter;          // where in the pixel, the same for all pixels; longest history in motion
   uvec4 realtime;       // on, number of the frame, picture to show, 1: there is a frame before
   uvec4 learned;        // cache of light, learned filter, lessons for each of them
 } frame;

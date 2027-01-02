@@ -21,9 +21,11 @@ void main() {
   vec4 before = vec4(0.0);
   vec3 momentsOld = vec3(0.0);
   float sum = 0.0;
+  float moved = 0.0;  // on the screen, in pixels
   if (frame.realtime.w == 1 && frame.repair.z > 0 && here.object > 0) {
     float expected;
     vec2 at = findBefore(pixel, size, here.distance, expected);
+    moved = length(at - vec2(pixel));
     ivec2 corner = ivec2(floor(at));
     vec2 f = at - vec2(corner);
     for (int i = 0; i < 4; i++) {
@@ -50,6 +52,9 @@ void main() {
     // less there.
     bool moves = any(notEqual(frame.previousCamera.xyz, frame.inverseView[3].xyz));
     float longest = float(frame.repair.z);
+    // Shadows and reflections do not move with the surface. Measured: 8 frames
+    // are 0.6 to 1.1 dB better than 32 at 30 degrees a second, and equal at 5.
+    if (moved > 0.01) longest = min(longest, frame.jitter.z);
     if (moves && here.blur < 16.0) longest = min(longest, 4.0);
     // Seen through glass: nobody knows where it was before.
     if (moves && (here.object & kThroughGlass) != 0) longest = 1.0;
