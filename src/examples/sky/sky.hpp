@@ -35,18 +35,15 @@ struct Options {
   std::optional<float> yaw, pitch;  // degrees, yaw 0: west
   float fov = 70.f;
   float turn = 0.f;  // degrees per second
-#ifdef __EMSCRIPTEN__
-  int scale = 2;  // pixels per pixel of the clouds
-  int steps = 160;
-  int map = 512;
-  bool autoQuality = true;  // coarser clouds if the GPU is too slow
-#else
-  int scale = 1;
-  int steps = 300;
-  int map = 1024;
-  bool autoQuality = false;
-#endif
-  int rough = 0;  // 1 and 2: fewer steps along the rays
+  // 0: what fits to the GPU, see chooseQuality()
+  int scale = 0;  // pixels per pixel of the clouds
+  int steps = 0;
+  int map = 0;
+  std::optional<bool> autoQuality;  // coarser clouds if the GPU is too slow
+  // Millions, at --scale 4: larger pictures of the clouds are stretched
+  float pixels = 1.2f;
+  int rough = 0;  // 1 and 2: fewer steps along the rays, 3: half the pixels
+  bool lightGrid = true;  // light from a grid, not from steps of every pixel
   bool paused = false;
   bool checkOptics = false;
   std::vector<float> blow;        // a stroke of wind
@@ -89,6 +86,8 @@ struct FrameUbo {
   glm::vec4 pick{0.f};
   glm::vec4 since{0.f};
   glm::vec4 rough{0.f};
+  glm::vec4 window{0.f};
+  glm::vec4 tops{0.f};
 };
 
 class VgeExample : public VgeBase {
@@ -122,10 +121,15 @@ private:
   void writeDescriptors();
   void createPipelines();
   void updateOptics();
+  void checkOptics();
 
   void updateView();
+  void chooseQuality();
   void updateQuality();
+  int quality() const;
+  void setQuality(int level);
   bool due(uint32_t turn) const;
+  void fillGrid();
   glm::vec2 lightDirection() const;
   glm::vec3 directionUnder(glm::vec2 mouse) const;
   glm::vec2 placeUnder(glm::vec2 mouse) const;
@@ -138,6 +142,7 @@ private:
   void updateSky(float dt);
   void updateGuests(float dt, float airDt);
   void updateFrame();
+  uint32_t landFrom() const;
   void recordCommands();
   void drawFullscreen(const vk::raii::Pipeline& pipeline,
                       const vk::raii::PipelineLayout& layout,
@@ -148,9 +153,11 @@ private:
                 uint32_t set = 0);
 
   const vk::raii::CommandBuffer* cmd = nullptr;  // of this frame
-  vk::Extent2D extent;
+  vk::Extent2D extent;  // of the window
+  vk::Extent2D canvas;  // of the clouds, before they are put on the window
   vk::raii::Sampler linear = nullptr, repeating = nullptr;
   Image shapeNoise, detailNoise;
+  Image lightGrid;  // depth of the clouds towards the light
 
   vk::raii::RenderPass onePass = nullptr, twoPass = nullptr;
   Target transmittance, many, skyView, ambient, weatherMap, clouds;
@@ -160,17 +167,18 @@ private:
   std::array<optics::Table, 3> phases;
   uint32_t phaseUploads = 0;  // frames in flight that still have old tables
   Table frameTable, noImages, oneImage, skyImages, ambientImages, cloudImages,
-      temporalImages, composeImages;
+      gridImages, temporalImages, composeImages;
   struct Layouts {
     vk::raii::PipelineLayout none = nullptr, one = nullptr, two = nullptr,
                              clouds = nullptr, temporal = nullptr,
-                             compose = nullptr, pick = nullptr;
+                             compose = nullptr, pick = nullptr,
+                             grid = nullptr;
   } layouts;
   struct Pipelines {
     vk::raii::Pipeline transmittance = nullptr, many = nullptr,
                        skyView = nullptr, ambient = nullptr, weather = nullptr,
-                       clouds = nullptr, temporal = nullptr, compose = nullptr,
-                       pick = nullptr;
+                       clouds = nullptr, rareClouds = nullptr, temporal = nullptr, compose = nullptr,
+                       composeSky = nullptr, pick = nullptr, grid = nullptr;
   } pipelines;
 
   Weather weather, target;
@@ -224,7 +232,9 @@ private:
   } guests;
   float wantedFov = 70.f;
   bool follow = true;
-  float meanFrame = 0.f, slowFor = 0.f;  // seconds
+  float meanFrame = 0.f, slowFor = 0.f, fastFor = 0.f;  // seconds
+  float patience = 3.f;  // how long it has to be fast to get better
+  bool wentUp = false;
   bool comingBack = false;               // follow has just been chosen again
   float dragged = 0.f;                   // pixels since the button went down
   // Pitch and yaw: per second, to the light, and of the view as it was left

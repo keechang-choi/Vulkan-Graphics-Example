@@ -4,7 +4,7 @@ layout(set = 0, binding = 0) uniform Frame {
   mat4 previousView;
   vec4 lens;          // half the size of the picture (see kBend), 1: whole sky
   vec4 previousLens;  // w: pixels of the weather map
-  vec4 size;          // of the window, of the picture of the clouds
+  vec4 size;          // of all clouds, of the picture of the clouds in one frame
   vec4 sun;           // direction, w: real elevation without refraction
   vec4 moon;          // direction, w: brightness compared to the sun
   vec4 light;         // direction to what lights the clouds, w: brightness
@@ -35,6 +35,10 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 since;         // how far low (xy) and middle clouds (zw) have moved since
                       //   the weather map was drawn
   vec4 rough;         // high clouds (xy), z: 0 all steps to 2 few steps
+  vec4 window;        // its size: the clouds can be smaller. zw: lowest and highest
+                      //   place in the grid of light
+  vec4 tops;          // of low, middle, high clouds and of all. A layer that is
+                      //   not there ends at its base, and no step is lost in it
 } frame;
 
 const float PI = 3.14159265358979;

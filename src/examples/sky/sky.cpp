@@ -7,6 +7,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 
@@ -15,6 +17,9 @@ namespace {
 
 constexpr vk::Format kFormat = vk::Format::eR16G16B16A16Sfloat;
 constexpr uint32_t kShapeSize = 128, kDetailSize = 32;
+// As in light.glsl
+constexpr vk::Extent3D kGridSize{128, 128, 48};
+constexpr uint32_t kGridTurns = 16;
 constexpr vk::Extent2D kTransmittanceSize{256, 64}, kManySize{32, 32},
     kSkyViewSize{256, 192}, kAmbientSize{2, 1};
 constexpr float kDegree = glm::radians(1.f);
@@ -98,16 +103,25 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
       ->check(CLI::Range(10.f, 130.f));
   app.add_option("--turn", opts.turn, "The view turns, degrees per second");
   app.add_option("--scale", opts.scale,
-                 "The clouds of a frame have 1/1, 1/2 or 1/4 of the width")
+                 "The clouds of a frame have 1/1, 1/2 or 1/4 of the width. "
+                 "Default: 1, or 4 if the GPU is a part of the CPU")
       ->check(CLI::IsMember({1, 2, 4}));
   app.add_option("--rough", opts.rough,
-                 "1 and 2: fewer and larger steps along the rays")
-      ->check(CLI::Range(0, 2));
+                 "1 and 2: fewer and larger steps along the rays. 3: half the "
+                 "pixels, too")
+      ->check(CLI::Range(0, 3));
+  app.add_option("--light-grid", opts.lightGrid,
+                 "0: every step of a ray walks to the sun itself. Slow, to "
+                 "compare with")
+      ->capture_default_str();
+  app.add_option("--pixels", opts.pixels,
+                 "Millions of pixels of the clouds at --scale 4, a larger "
+                 "window stretches them")
+      ->check(CLI::Range(0.1f, 100.f));
   app.add_option(
          "--auto-quality", opts.autoQuality,
-         "Goes to --scale 4, then --rough 1 and 2, when the frames take "
-         "too long")
-      ->capture_default_str();
+         "Goes to --scale 4, then --rough 1 to 3, when the frames take "
+         "too long. Default without --scale");
   app.add_option("--steps", opts.steps, "At most for each pixel")
       ->check(CLI::Range(16, 512));
   app.add_option("--map", opts.map, "Pixels of the map of the weather")
@@ -125,6 +139,7 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
 
 void VgeExample::prepare() {
   VgeBase::prepare();
+  chooseQuality();
   const VmaAllocator allocator = globalAllocator->getAllocator();
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     uniformBuffers.push_back(vgeu::createMappedBuffer(
@@ -137,9 +152,18 @@ void VgeExample::prepare() {
     const Answer none;
     std::memcpy(answerBuffers.back()->getMappedData(), &none, sizeof(none));
   }
+#ifdef __EMSCRIPTEN__
   phases[1] = optics::crystals();
   phases[2] = optics::rain();
   updateOptics();
+#else
+  auto crystals = std::async(std::launch::async, optics::crystals);
+  auto rain = std::async(std::launch::async, optics::rain);
+  phases[0] = optics::droplets(opts.droplet);
+  phases[1] = crystals.get();
+  phases[2] = rain.get();
+  checkOptics();
+#endif
 
   vk::SamplerCreateInfo samplerCI;
   samplerCI.magFilter = samplerCI.minFilter = vk::Filter::eLinear;
@@ -160,6 +184,11 @@ void VgeExample::prepare() {
 
 void VgeExample::updateOptics() {
   phases[0] = optics::droplets(opts.droplet);
+  checkOptics();
+}
+
+// The tables are new.
+void VgeExample::checkOptics() {
   phaseUploads = MAX_CONCURRENT_FRAMES;
   if (!opts.checkOptics) return;
   static const std::array<const char*, 3> names{"droplets", "crystals", "rain"};
@@ -210,6 +239,9 @@ void VgeExample::createNoise() {
   shapeNoise = create(kShapeSize);
   detailNoise = create(kDetailSize);
 
+  lightGrid = std::make_unique<vgeu::VgeuImage>(
+      device, globalAllocator->getAllocator(), kFormat, kGridSize, usage);
+
   vgeu::DescriptorTable table(
       device,
       {{vk::DescriptorType::eStorageImage, vk::ShaderStageFlagBits::eCompute}},
@@ -242,6 +274,16 @@ void VgeExample::createNoise() {
                       VK_QUEUE_FAMILY_IGNORED, images[i]->getImage(),
                       {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}));
             };
+        // It is written again and again, so it stays in this layout.
+        once.pipelineBarrier(
+            vk::PipelineStageFlagBits::eTopOfPipe,
+            vk::PipelineStageFlagBits::eComputeShader, {}, nullptr, nullptr,
+            vk::ImageMemoryBarrier(
+                {}, vk::AccessFlagBits::eShaderWrite,
+                vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+                lightGrid->getImage(),
+                {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}));
         const auto compute = vk::PipelineBindPoint::eCompute;
         for (uint32_t i = 0; i < 2; i++) {
           change(i, vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
@@ -255,7 +297,8 @@ void VgeExample::createNoise() {
                  vk::ImageLayout::eShaderReadOnlyOptimal,
                  vk::PipelineStageFlagBits::eComputeShader,
                  vk::AccessFlagBits::eShaderWrite,
-                 vk::PipelineStageFlagBits::eFragmentShader,
+                 vk::PipelineStageFlagBits::eFragmentShader |
+                     vk::PipelineStageFlagBits::eComputeShader,
                  vk::AccessFlagBits::eShaderRead);
         }
       });
@@ -293,7 +336,10 @@ void VgeExample::createPasses() {
   oneImage = images(1);
   skyImages = images(2);
   ambientImages = images(2);
-  cloudImages = images(7, 1, fragment | compute);
+  cloudImages = images(8, 1, fragment | compute);
+  std::vector<vgeu::Binding> forGrid(7, {Type::eCombinedImageSampler, compute});
+  forGrid.push_back({Type::eStorageImage, compute});
+  gridImages = std::make_unique<vgeu::DescriptorTable>(device, forGrid, 1);
   temporalImages = images(3, 2);
   composeImages = images(9, 2);
   layouts.none = vgeu::createPipelineLayout(device, {frameTable->layout()});
@@ -304,6 +350,7 @@ void VgeExample::createPasses() {
   layouts.one = layout(oneImage);
   layouts.two = layout(skyImages);
   layouts.clouds = layout(cloudImages);
+  layouts.grid = layout(gridImages);
   layouts.temporal = layout(temporalImages);
   layouts.compose = layout(composeImages);
   layouts.pick = vgeu::createPipelineLayout(
@@ -336,10 +383,20 @@ void VgeExample::createTargets() {
     weatherMap = create({size, size}, true);
   }
   const auto scale = static_cast<uint32_t>(opts.scale);
+  // Clouds are soft. The sky behind them and the hills keep all pixels.
+  const float area = 1e-6f * static_cast<float>(extent.width * extent.height);
+  const float pixels = opts.rough == 3 ? 0.5f * opts.pixels : opts.pixels;
+  const float smaller =
+      scale == 4 ? std::min(1.f, std::sqrt(pixels / area)) : 1.f;
+  const auto reduced = [&](uint32_t pixels) {
+    return std::max(
+        static_cast<uint32_t>(static_cast<float>(pixels) * smaller), 1u);
+  };
+  canvas = vk::Extent2D(reduced(extent.width), reduced(extent.height));
   clouds = create(
-      {(extent.width + scale - 1) / scale, (extent.height + scale - 1) / scale},
+      {(canvas.width + scale - 1) / scale, (canvas.height + scale - 1) / scale},
       true);
-  for (Target& target : history) target = create(extent);
+  for (Target& target : history) target = create(canvas);
 }
 
 void VgeExample::writeDescriptors() {
@@ -354,7 +411,7 @@ void VgeExample::writeDescriptors() {
   ambientImages->write(0, 1, info(skyView.image, linear));
   // Bindings 0 to 6 as in clouds.glsl
   for (vgeu::DescriptorTable* table :
-       {cloudImages.get(), composeImages.get()}) {
+       {cloudImages.get(), composeImages.get(), gridImages.get()}) {
     table->writeAll(0, info(transmittance.image, linear));
     table->writeAll(1, info(many.image, linear));
     table->writeAll(2, info(ambient.image, linear));
@@ -363,6 +420,9 @@ void VgeExample::writeDescriptors() {
     table->writeAll(5, info(shapeNoise, repeating));
     table->writeAll(6, info(detailNoise, repeating));
   }
+  const vk::ImageLayout general = vk::ImageLayout::eGeneral;
+  cloudImages->write(0, 7, lightGrid->descriptorImageInfo(*linear, general));
+  gridImages->write(0, 7, lightGrid->descriptorImageInfo(nullptr, general));
   composeImages->writeAll(7, info(skyView.image, linear));
   for (uint32_t i = 0; i < 2; i++) {
     composeImages->write(i, 8, info(history[i].image, linear));
@@ -391,55 +451,131 @@ void VgeExample::windowResized() {
 }
 
 void VgeExample::createPipelines() {
-  vgeu::GraphicsPipelineInfo info;
-  info.vertexShader = getShadersPath() + "/common/fullscreen.vert.spv";
-  info.depthTest = info.depthWrite = false;
-  const auto create =
-      [&](const char* fragment, const vk::raii::PipelineLayout& layout,
-          const vk::raii::RenderPass& pass, uint32_t attachments = 1) {
-        info.fragmentShader = getShadersPath() + "/sky/" + fragment;
-        info.layout = *layout;
-        info.renderPass = *pass;
-        info.colorAttachments = attachments;
-        return vgeu::createGraphicsPipeline(device, pipelineCache, info);
-      };
-  pipelines.transmittance =
-      create("transmittance.frag.spv", layouts.none, onePass);
-  pipelines.many = create("many.frag.spv", layouts.one, onePass);
-  pipelines.skyView = create("sky_view.frag.spv", layouts.two, onePass);
-  pipelines.ambient = create("ambient.frag.spv", layouts.two, onePass);
-  pipelines.weather = create("weather.frag.spv", layouts.none, twoPass, 2);
-  pipelines.clouds = create("clouds.frag.spv", layouts.clouds, twoPass, 2);
-  pipelines.temporal = create("temporal.frag.spv", layouts.temporal, onePass);
-  pipelines.compose = create("compose.frag.spv", layouts.compose, renderPass);
-  pipelines.pick = vgeu::createComputePipeline(
-      device, pipelineCache, getShadersPath() + "/sky/pick.comp.spv",
-      *layouts.pick);
+  // The first time the driver needs many seconds for the clouds. All pipelines
+  // at once take only as long as the slowest one.
+  std::vector<std::function<void()>> jobs;
+  const auto create = [&](vk::raii::Pipeline& pipeline, const char* fragment,
+                          const vk::raii::PipelineLayout& layout,
+                          const vk::raii::RenderPass& pass,
+                          uint32_t attachments = 1) {
+    vgeu::GraphicsPipelineInfo info;
+    info.vertexShader = getShadersPath() + "/common/fullscreen.vert.spv";
+    info.depthTest = info.depthWrite = false;
+    info.fragmentShader = getShadersPath() + "/sky/" + fragment;
+    info.layout = *layout;
+    info.renderPass = *pass;
+    info.colorAttachments = attachments;
+    jobs.push_back([this, &pipeline, info] {
+      pipeline = vgeu::createGraphicsPipeline(device, pipelineCache, info);
+    });
+  };
+  const auto compute = [&](vk::raii::Pipeline& pipeline, const char* shader,
+                           const vk::raii::PipelineLayout& layout) {
+    jobs.push_back([this, &pipeline, shader, &layout] {
+      pipeline = vgeu::createComputePipeline(
+          device, pipelineCache, getShadersPath() + "/sky/" + shader, *layout);
+    });
+  };
+  create(pipelines.transmittance, "transmittance.frag.spv", layouts.none,
+         onePass);
+  create(pipelines.many, "many.frag.spv", layouts.one, onePass);
+  create(pipelines.skyView, "sky_view.frag.spv", layouts.two, onePass);
+  create(pipelines.ambient, "ambient.frag.spv", layouts.two, onePass);
+  create(pipelines.weather, "weather.frag.spv", layouts.none, twoPass, 2);
+  if (opts.lightGrid) {
+    create(pipelines.clouds, "clouds.frag.spv", layouts.clouds, twoPass, 2);
+    create(pipelines.rareClouds, "clouds_rare.frag.spv", layouts.clouds,
+           twoPass, 2);
+  } else {
+    create(pipelines.rareClouds, "clouds_marched.frag.spv", layouts.clouds,
+           twoPass, 2);
+  }
+  create(pipelines.temporal, "temporal.frag.spv", layouts.temporal, onePass);
+  create(pipelines.compose, "compose.frag.spv", layouts.compose, renderPass);
+  create(pipelines.composeSky, "compose_sky.frag.spv", layouts.compose,
+         renderPass);
+  compute(pipelines.pick, "pick.comp.spv", layouts.pick);
+  if (opts.lightGrid) compute(pipelines.grid, "light.comp.spv", layouts.grid);
+#ifdef __EMSCRIPTEN__
+  for (const auto& job : jobs) job();
+#else
+  std::vector<std::future<void>> running;
+  for (const auto& job : jobs)
+    running.push_back(std::async(std::launch::async, job));
+  for (std::future<void>& one : running) one.get();
+#endif
 }
 
 // ---------------------------------------------------------------------------
 // What changes with the time
 
-// Small GPUs, mostly on the web: only down, or it would swing.
+// Without --scale: a GPU that shares its memory with the CPU starts where the
+// frames are fast, all others with the best quality. A browser does not tell
+// which one it has. Pictures without a window are the same on all of them.
+void VgeExample::chooseQuality() {
+#ifdef __EMSCRIPTEN__
+  const int scale = 2;
+#else
+  const bool small = !headless && physicalDevice.getProperties().deviceType !=
+                                      vk::PhysicalDeviceType::eDiscreteGpu;
+  const int scale = small ? 4 : 1;
+#endif
+  if (!opts.autoQuality) opts.autoQuality = opts.scale == 0 && !headless;
+  if (opts.scale == 0) opts.scale = scale;
+  if (opts.steps == 0) opts.steps = scale == 1 ? 300 : 160;
+  if (opts.map == 0) opts.map = scale == 1 ? 1024 : 512;
+}
+
+int VgeExample::quality() const {
+  return opts.scale == 1 ? 0 : opts.scale == 2 ? 1 : 2 + opts.rough;
+}
+
+void VgeExample::setQuality(int level) {
+  const int scale = 1 << std::min(level, 2), rough = std::max(level - 2, 0);
+  scaleChanged |= scale != opts.scale || (rough == 3) != (opts.rough == 3);
+  opts.scale = scale;
+  opts.rough = rough;
+  meanFrame = slowFor = fastFor = 0.f;
+  gpuTimer->reset();
+}
+
+// Small GPUs should show 60 frames per second in every weather.
 void VgeExample::updateQuality() {
   // A pause is not a slow frame: the page was hidden, or something was loaded.
-  if (!opts.autoQuality || (opts.scale == 4 && opts.rough == 2) ||
-      frameTimer > 0.5f)
-    return;
-  meanFrame = drawn == 0 ? 0.f : glm::mix(meanFrame, frameTimer, 0.1f);
-  slowFor = meanFrame > 1.f / 40.f ? slowFor + frameTimer : 0.f;
-  if (slowFor < 1.2f) return;
-  if (opts.scale != 4) {
-    opts.scale = 4;
-    scaleChanged = true;
-    // Far too slow: the next level would come anyway.
-    if (meanFrame > 1.f / 15.f) opts.rough = 1;
-  } else {
-    opts.rough++;
+  if (!*opts.autoQuality || frameTimer > 0.5f) return;
+  meanFrame = meanFrame == 0.f ? frameTimer
+                               : glm::mix(meanFrame, frameTimer, 0.1f);
+  const float clouds = 1e-3f * gpuTimer->milliseconds(1);
+  const float gpu = clouds + 1e-3f * (gpuTimer->milliseconds(0) +
+                                      gpuTimer->milliseconds(2));
+  // The time of the GPU, or in a browser that of the whole frame: with a
+  // display of 60 Hz it is never shorter than 1/60 s, so there is no telling how
+  // much faster it could be. There it has to be tried, now and then.
+  const bool timed = gpu > 0.f;
+  const float time = timed ? gpu : meanFrame;
+  const int level = quality();
+  slowFor = time > (timed ? 0.0155f : 0.0195f) ? slowFor + frameTimer : 0.f;
+  // Back only to more steps and pixels, not to another --scale: that would be
+  // seen. 1.4: what the clouds of the next level cost more at most
+  const bool fast =
+      level > 2 && (timed ? gpu + 0.4f * clouds < 0.0135f : time < 0.0182f);
+  fastFor = fast ? fastFor + frameTimer : 0.f;
+  int next = level;
+  if (slowFor > 0.8f && level < 5) {
+    next = level + 1;
+    // Far too slow: the next levels would come anyway.
+    if (level < 2 && time > 1.f / 35.f) next = time > 1.f / 15.f ? 3 : 2;
+    // It was not fast enough for that after all: wait longer next time.
+    if (wentUp) patience = std::min(2.f * patience, 120.f);
+    wentUp = false;
+  } else if (fastFor > (timed ? patience : 5.f * patience)) {
+    next = level - 1;
+    wentUp = true;
   }
-  meanFrame = slowFor = 0.f;
-  std::cout << "Slow frames: now --scale " << opts.scale << " --rough "
-            << opts.rough << std::endl;
+  if (next == level) return;
+  setQuality(next);
+  std::cout << "Now --scale " << opts.scale << " --rough " << opts.rough
+            << std::endl;
 }
 
 // The light of the clear sky and the map of the weather hardly change from one
@@ -827,7 +963,8 @@ void VgeExample::updateFrame() {
   }
   ubo.previousLens = glm::vec4(glm::vec3(before), opts.map);
   if (before.z != ubo.lens.z) hasHistory = false;
-  ubo.size = glm::vec4(extent.width, extent.height, clouds.extent.width,
+  ubo.window = glm::vec4(extent.width, extent.height, 0.f, 1.f);
+  ubo.size = glm::vec4(canvas.width, canvas.height, clouds.extent.width,
                        clouds.extent.height);
 
   // Sun and moon. The moon is always full and opposite of the sun.
@@ -889,7 +1026,29 @@ void VgeExample::updateFrame() {
     highMapped = highWay;
   }
   ubo.since = glm::vec4(lowWay - lowMapped, midWay - midMapped);
-  ubo.rough = glm::vec4(highWay - highMapped, opts.rough, 0.f);
+  ubo.rough = glm::vec4(highWay - highMapped, std::min(opts.rough, 2), 0.f);
+  // Layers that this weather does not have, and that are not about to go
+  constexpr float kMidSpread = 3.f, kHighSpread = 4.4f;  // as in frame.glsl
+  const auto topOf = [](float base, float top, float amount) {
+    return amount > 1e-3f ? top : base;
+  };
+  const float lows = std::max(std::max(state.heaps, past.heaps),
+                              std::max(state.sheet, past.sheet));
+  const float lowTop =
+      topOf(ubo.low.x, ubo.low.y,
+            std::max(lows, std::max(state.towers, past.towers)));
+  const float midTop =
+      topOf(ubo.mid.x, ubo.mid.x + ubo.mid.y + kMidSpread,
+            std::max(state.lenses, std::max(state.mid, past.mid)));
+  const float highTop =
+      topOf(ubo.high.x, ubo.high.x + ubo.high.y + kHighSpread,
+            std::max(std::max(state.fibers, past.fibers),
+                     std::max(state.veil, state.ripples)));
+  ubo.tops =
+      glm::vec4(lowTop, midTop, highTop, std::max(lowTop, std::max(midTop, highTop)));
+  const bool low = lowTop > ubo.low.x, mid = midTop > ubo.mid.x;
+  ubo.window.z = low || !mid ? ubo.low.x : ubo.mid.x;
+  ubo.window.w = std::max(low ? lowTop : ubo.window.z, mid ? midTop : 0.f);
   ubo.pick = glm::vec4(question.direction, question.number);
   std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &ubo,
               sizeof(ubo));
@@ -965,6 +1124,25 @@ void VgeExample::drawInto(const Target& target,
   cmd->endRenderPass();
 }
 
+// The first row of pixels where hills can be: as high as they are (0.06 in
+// compose.frag) or lower. The projection bends the horizon, so every column has
+// its own row.
+uint32_t VgeExample::landFrom() const {
+  if (opts.dome) return 0;
+  const auto hasLand = [&](float y) {
+    for (int i = 0; i <= 16; i++) {
+      const float x = static_cast<float>(i) / 16.f;
+      if (directionUnder(glm::vec2(x * width, y)).y < 0.065f) return true;
+    }
+    return false;
+  };
+  // Rows from the top, in steps that are smaller than what is added to 0.06
+  const float step = std::max(static_cast<float>(extent.height) / 256.f, 1.f);
+  float y = 0.f;
+  while (y < height && !hasLand(y)) y += step;
+  return static_cast<uint32_t>(std::clamp(y - 2.f * step, 0.f, 1.f * height));
+}
+
 void VgeExample::recordCommands() {
   const uint32_t turn = drawn % 2;
   cmd = &drawCmdBuffers[currentFrameIndex];
@@ -981,6 +1159,7 @@ void VgeExample::recordCommands() {
     drawInto(ambient, onePass, pipelines.ambient, layouts.two, ambientImages);
   if (due(0))
     drawInto(weatherMap, twoPass, pipelines.weather, layouts.none, noImages);
+  if (opts.lightGrid) fillGrid();
   if (question.sent != question.number) {
     question.sent = question.number;
     const auto compute = vk::PipelineBindPoint::eCompute;
@@ -1003,7 +1182,10 @@ void VgeExample::recordCommands() {
                          nullptr, nullptr);
   }
   gpuTimer->mark(*cmd);
-  drawInto(clouds, twoPass, pipelines.clouds, layouts.clouds, cloudImages);
+  const bool rare =
+      !opts.lightGrid || ubo.rare.y > 0.f || ubo.hole.w > 0.f || !gusts.empty();
+  drawInto(clouds, twoPass, rare ? pipelines.rareClouds : pipelines.clouds,
+           layouts.clouds, cloudImages);
   gpuTimer->mark(*cmd);
   drawInto(history[turn], onePass, pipelines.temporal, layouts.temporal,
            temporalImages, turn);
@@ -1016,18 +1198,56 @@ void VgeExample::recordCommands() {
                               vk::Rect2D({0, 0}, extent), nothing),
       vk::SubpassContents::eInline);
   vgeu::setFullViewport(*cmd, extent);
-  drawFullscreen(pipelines.compose, layouts.compose, composeImages, turn);
+  // The hills need most of the shader, and only the lowest part of the picture.
+  const uint32_t land = landFrom();
+  if (land > 0) {
+    cmd->setScissor(0, vk::Rect2D({0, 0}, {extent.width, land}));
+    drawFullscreen(pipelines.composeSky, layouts.compose, composeImages, turn);
+  }
+  if (land < extent.height) {
+    cmd->setScissor(0, vk::Rect2D({0, static_cast<int32_t>(land)},
+                                  {extent.width, extent.height - land}));
+    drawFullscreen(pipelines.compose, layouts.compose, composeImages, turn);
+  }
+  cmd->setScissor(0, vk::Rect2D({0, 0}, extent));
   drawUI(*cmd);
   cmd->endRenderPass();
   gpuTimer->mark(*cmd);
   cmd->end();
 }
 
+// Light and clouds move slowly: every frame only draws some slices of the grid.
+void VgeExample::fillGrid() {
+  const auto compute = vk::PipelineBindPoint::eCompute;
+  const auto computing = vk::PipelineStageFlagBits::eComputeShader;
+  // After the map of the weather, and after the last frame has read the grid
+  cmd->pipelineBarrier(
+      vk::PipelineStageFlagBits::eColorAttachmentOutput |
+          vk::PipelineStageFlagBits::eFragmentShader,
+      computing, {},
+      vk::MemoryBarrier(vk::AccessFlagBits::eColorAttachmentWrite,
+                        vk::AccessFlagBits::eShaderRead),
+      nullptr, nullptr);
+  cmd->bindPipeline(compute, *pipelines.grid);
+  cmd->bindDescriptorSets(compute, *layouts.grid, 0,
+                          {(*frameTable)[currentFrameIndex], (*gridImages)[0]},
+                          nullptr);
+  cmd->dispatch(kGridSize.width / 8, kGridSize.height / 8,
+                hasHistory ? kGridSize.depth / kGridTurns : kGridSize.depth);
+  cmd->pipelineBarrier(computing, vk::PipelineStageFlagBits::eFragmentShader,
+                       {},
+                       vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite,
+                                         vk::AccessFlagBits::eShaderRead),
+                       nullptr, nullptr);
+}
+
 void VgeExample::renderLoopEnding() {
   if (!maxFrames) return;
   std::cout << "GPU: air and weather " << gpuTimer->undisturbed(0)
             << " ms, clouds " << gpuTimer->undisturbed(1) << " ms, rest "
-            << gpuTimer->undisturbed(2) << " ms\nIn the sky:";
+            << gpuTimer->undisturbed(2) << " ms, whole frames mean "
+            << gpuTimer->meanFrame() << " ms, 5% over "
+            << gpuTimer->slowFrame() << " ms\nIn the sky:";
   for (const Name& name : generaOf(state))
     std::cout << " " << name.english << ";";
   std::cout << " sun at " << sunElevation / kDegree << " degrees, view to "
@@ -1128,18 +1348,19 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::SliderFloat("turn", &opts.turn, -10.f, 10.f);
     ImGui::SliderFloat("exposure", &opts.exposure, 0.1f, 5.f, "%.2f",
                        ImGuiSliderFlags_Logarithmic);
-    int quality = opts.scale == 1 ? 0 : opts.scale == 2 ? 1 : 2 + opts.rough;
-    if (ImGui::Combo("quality", &quality,
+    int level = quality();
+    if (ImGui::Combo("quality", &level,
                      "best\0"
                      "good\0"
                      "fast\0"
                      "faster\0"
-                     "fastest\0")) {
-      opts.scale = 1 << std::min(quality, 2);
-      opts.rough = std::max(quality - 2, 0);
+                     "fastest\0"
+                     "smallest\0")) {
+      setQuality(level);
       opts.autoQuality = false;  // whoever has chosen decides
-      scaleChanged = true;
     }
+    ImGui::SameLine();
+    ImGui::Checkbox("by itself", &*opts.autoQuality);
     ImGui::SliderInt("most steps", &opts.steps, 32, 400);
     ImGui::Checkbox("stop everything", &opts.paused);
   }

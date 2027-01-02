@@ -50,6 +50,9 @@ vec4 highAt(vec2 p, vec2 since) { return textureLod(highMap, mapPlace(p + since)
 // detail: 0 for light rays. inside: 0 at the surface to 1 deep in the cloud
 // Where the air at p was before the mouse has pushed it
 vec3 calm(vec3 p, float layer) {
+#ifdef PLAIN
+  return p;
+#endif
   if (frame.gustCount.x < 0.5) return p;
   float strength;
   p.xz -= pushed(p.xz, layer, strength);
@@ -59,12 +62,17 @@ vec3 calm(vec3 p, float layer) {
 // 1 where the last sheet of lowDensity() was thin
 float thinPlace = 0.0;
 
+// How far the last place was from anything of the layer, in km of height. Only
+// where its shape alone tells it, otherwise 0
+float lowGap = 0.0, midGap = 0.0, highGap = 0.0;
+
 float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   inside = 0.0;
   thinPlace = 0.0;
   float base = frame.low.x;
   float above = h - base;  // of the sheet
   float up = above - map.w;
+  lowGap = 0.0;
   if (above < 0.0) return 0.0;
   p = calm(p, frame.low.x + 0.6);
   vec3 q = vec3(p.x + frame.lowMoved.x, h, p.z + frame.lowMoved.y);
@@ -127,7 +135,10 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
     }
     s = map.z * smoothstep(0.0, 0.35, level) * (1.0 - smoothstep(0.5, 1.0, level));
   }
-  if (d <= 0.0 && s <= 0.0) return 0.0;
+  if (d <= 0.0 && s <= 0.0) {
+    if (map.z <= 0.01 || above >= sheetTop) lowGap = up < 0.0 ? -up : max(up - map.y, map.x > 0.01 ? 0.0 : 0.3);
+    return 0.0;
+  }
 
   // Slowly changes in place: the noise goes up through the cloud.
   vec3 at = (q - vec3(0.0, frame.shear.w * 0.0008, 0.0)) / 5.2;
@@ -217,12 +228,17 @@ float lensDensity(vec3 p, float h) {
 
 float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   inside = 0.0;
+#ifdef PLAIN
+  float lens = 0.0;
+#else
   float lens = frame.rare.y > 0.0 ? lensDensity(p, h) : 0.0;
+#endif
   NOTE(isLens, lens);
   NOTE(isMidHeap, 0.0);
   NOTE(isMidSheet, 0.0);
   NOTE(isVirga, 0.0);
   inside = saturate(lens / 13.0);
+  midGap = frame.rare.y > 0.0 ? 0.0 : 0.5;
   if (map.x <= 0.0) return lens;
   p = calm(p, frame.mid.x + 0.9);
   vec3 q = vec3(p.x + frame.midMoved.x, h, p.z + frame.midMoved.y);
@@ -230,13 +246,19 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   float deck = textureLod(shapeNoise, vec3(q.x, 0.0, q.z) / 70.0 + 0.61, 0.0).a;
   float fold = textureLod(shapeNoise, vec3(q.x, frame.shear.w * 0.0014, q.z) / 17.0 + 0.13, 0.0).a;
   float part = (h - frame.mid.x - kMidSpread * saturate((deck - 0.3) * 1.9 + (fold - 0.5) * 0.5)) / frame.mid.y;
+  midGap = frame.rare.y > 0.0 || (frame.rare.x > 0.0 && part < 0.0) || frame.hole.w > 0.0
+               ? 0.0 : frame.mid.y * max(-part, part - 1.0);
+  if (midGap > 0.0) return 0.0;
+  midGap = 0.0;
   float hole = 0.0;
+#ifndef PLAIN
   if (frame.hole.w > 0.0) {
     // Cavum: something has frozen the droplets, and they fall out.
     vec2 o = (q.xz - frame.hole.xy) / frame.hole.z;
     float e = length(o) + 0.5 * (fold - 0.5) + 0.12 * sin(5.0 * atan(o.y, o.x) + 1.0);
     hole = frame.hole.w * smoothstep(1.1, 0.75, e);
   }
+#endif
   // Virga: rain or snow that dries up on its way
   float virga = 0.0;
   float fall = -part * frame.mid.y;
@@ -313,6 +335,7 @@ float highDensity(vec3 p, float h, vec4 map) {
   float part = (h - frame.high.x - kHighSpread * deck) / frame.high.y;
   float along = dot(q2, wind), across = dot(q2, vec2(-wind.y, wind.x));
   float density = 0.0;
+  highGap = 0.0;
   NOTE(isFiber, 0.0);
   NOTE(isVeil, 0.0);
   NOTE(isRipple, 0.0);
@@ -322,6 +345,8 @@ float highDensity(vec3 p, float h, vec4 map) {
     float middle = 0.5 + 0.16 * sin(q2.x / 6.3 + 1.4 * sin(q2.y / 9.1)) + 0.12 * sin(q2.y / 4.9 - q2.x / 11.0);
     float off = (part - middle) / 0.065;
     // Most of the layer is far from the sheet: there all this noise is not needed.
+    if (frame.high.w <= 0.0 && frame.highShape.x <= 0.0)
+      highGap = max((abs(off) - 2.45) * 0.065 * frame.high.y, 0.0);
     if (off * off < 6.0) {
       // The crystals fall and stay behind. Only a little: the view adds up all
       // heights, and a pattern that moves with them would be smeared.

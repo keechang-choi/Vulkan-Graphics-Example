@@ -39,8 +39,13 @@ public:
   // The time that one in ten of the last frames stayed below. Other programs
   // that use the GPU make single frames slower, but never faster.
   float undisturbed(uint32_t section) const;
+  // Of whole frames: the mean, and what one in twenty is slower than. Work that
+  // is not done in every frame shows only here.
+  float meanFrame() const;
+  float slowFrame() const;
 
 private:
+  std::vector<float> frames() const;
   vk::raii::QueryPool pool = nullptr;
   float period;
   uint32_t queries;
