@@ -2331,6 +2331,19 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(VkCommandBuffer c, uint32_t indices,
                                      firstInstance);
   });
 }
+VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndirect(VkCommandBuffer c, VkBuffer buffer,
+                                             VkDeviceSize offset,
+                                             uint32_t count, uint32_t) {
+  if (count != 1) fail("several indirect draws");
+  auto* b = from<Buffer>(buffer);
+  usesFromHost(c, b);
+  record(c, [b, offset](Replay& r) {
+    r.prepareDraw();
+    const Pipeline& p = *r.graphicsState.pipeline;
+    if (p.wireframe || p.expand) fail("indirect draws of lines or points");
+    wgpuRenderPassEncoderDrawIndirect(r.render, b->gpu, offset);
+  });
+}
 VKAPI_ATTR void VKAPI_CALL vkCmdDispatch(VkCommandBuffer c, uint32_t x,
                                          uint32_t y, uint32_t z) {
   record(c, [=](Replay& r) {
@@ -2918,6 +2931,7 @@ vkGetInstanceProcAddr(VkInstance, const char* name) {
       F(vkCmdSetLineWidth),
       F(vkCmdDraw),
       F(vkCmdDrawIndexed),
+      F(vkCmdDrawIndirect),
       F(vkCmdDispatch),
       F(vkCmdCopyBuffer),
       F(vkCmdCopyBufferToImage),

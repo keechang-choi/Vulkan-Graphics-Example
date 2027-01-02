@@ -59,12 +59,13 @@ layout(std140, set = 0, binding = 2) uniform FrameUbo {
   uvec4 mode;           // integrator, view, light strategy, largest number of bounces
   uvec4 flags;          // importance sampling, Russian roulette, antialiasing, max. brightness
   uvec4 environmentSize;// of the importance table
-  uvec4 repair;         // energy of rough metal, clear shadows of glass, longest history, unused
+  uvec4 repair;         // energy of rough metal, clear shadows of glass, longest history, sky not visible
   // Only for real time
   mat4 previousViewProjection;
   vec4 previousCamera;
-  vec4 jitter;          // where in the pixel, the same for all pixels
+  vec4 jitter;          // where in the pixel, the same for all pixels; longest history in motion
   uvec4 realtime;       // on, number of the frame, picture to show, 1: there is a frame before
+  uvec4 learned;        // cache of light, learned filter, lessons for each of them
 } frame;
 
 const uint kCastRays = 0;

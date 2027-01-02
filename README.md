@@ -191,6 +191,7 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - the same in real time: one path per pixel, averaged over frames and neighbors (SVGF, TAA)
 - click a pixel to see the paths of its rays
 - needs a GPU with `VK_KHR_ray_tracing_pipeline`
+- step 9 learns while it draws: a network that knows the indirect light, and one that chooses the filter (needs `slangc`)
 - docs: [13_path_tracer.md](docs/13_path_tracer.md)
 
 ### [portals](src/examples/portals)
@@ -207,6 +208,29 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - SSAA, MSAA, alpha to coverage, FXAA, SMAA-like, TAA and filtering in the shader, compared with 64 samples per pixel
 - magnifying glass, split view, error, flicker, GPU time and memory
 - docs: [16_antialiasing.md](docs/16_antialiasing.md)
+
+### [neural_image](src/examples/neural_image)
+- one picture learned in four ways with the same number of bytes: a network of the coordinates, the same with waves, feature grids, 2D Gaussians
+- trained in compute shaders with the automatic differentiation of Slang, without Python; needs `slangc` and float atomics
+- docs: [17_neural_image.md](docs/17_neural_image.md)
+
+### [gaussian_splatting](src/examples/gaussian_splatting)
+- viewer for 3D Gaussians, from trained `.ply` files or made from the models of this repository
+- the same scene in six ways: centers, solid ellipses, unsorted, sorted by the CPU, sorted by the GPU (radix sort), stochastic
+- colors that depend on the direction (spherical harmonics), and what blur does to small Gaussians
+- docs: [18_gaussian_splatting.md](docs/18_gaussian_splatting.md)
+
+### [radiance_fields](src/examples/radiance_fields)
+- a 3D scene learned from photos with known cameras, which `path_tracer --photos` takes: a network of position and direction (NeRF), a hash grid with a small network, and 3D Gaussians with a differentiable rasterizer
+- measured on photos that were not used for the training
+- the picture appears coarse while the camera moves and gets finer when it rests
+- docs: [19_radiance_fields.md](docs/19_radiance_fields.md)
+
+### [inverse_rendering](src/examples/inverse_rendering)
+- material, light and shape found from pictures, so that the light can be changed
+- derivatives of moving edges in three ways, light as spherical Gaussians, shape as a grid of distances
+- compared with the hidden numbers, also for known light, noise and few photos
+- docs: [20_inverse_rendering.md](docs/20_inverse_rendering.md)
 
 ### [sky](src/examples/sky)
 - the whole sky with several kinds of clouds that drift, merge, dissolve and form again; weather and time of day change without cuts

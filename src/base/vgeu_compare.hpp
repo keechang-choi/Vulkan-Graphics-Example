@@ -34,6 +34,8 @@ public:
   }
 
   float milliseconds(uint32_t section) const { return times[section]; }
+  // Of the frame that was read last alone
+  float last(uint32_t section) const { return latest[section]; }
   // The time that one in ten of the last frames stayed below. Other programs
   // that use the GPU make single frames slower, but never faster.
   float undisturbed(uint32_t section) const;
@@ -50,7 +52,7 @@ private:
   uint32_t current = 0, next = 0;
   uint32_t used = 0;
   std::vector<bool> written;  // by frame
-  std::vector<float> times;
+  std::vector<float> times, latest;
   std::vector<std::vector<float>> recent;  // by frame, then by section
 };
 

@@ -83,7 +83,8 @@ void Realtime::resize(const vk::raii::Queue& queue,
 void Realtime::record(const vk::raii::CommandBuffer& cmd,
                       vk::DescriptorSet frameSet, uint32_t iterations,
                       bool antialiasing, vk::QueryPool queries,
-                      uint32_t firstQuery) const {
+                      uint32_t firstQuery,
+                      const std::function<void()>& afterFilter) const {
   using Stage = vk::PipelineStageFlagBits;
   using Access = vk::AccessFlagBits;
   const auto wait = [&](vk::PipelineStageFlags after) {
@@ -97,14 +98,21 @@ void Realtime::record(const vk::raii::CommandBuffer& cmd,
         *pipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, {first, second});
     cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
   };
-  cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *pipelineLayout, 0,
-                         {frameSet, set()}, nullptr);
+  const auto bind = [&] {
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                           {frameSet, set()}, nullptr);
+  };
+  bind();
   wait(Stage::eRayTracingShaderKHR | Stage::eComputeShader);
   run(temporal, 0, 0);
   cmd.writeTimestamp(Stage::eComputeShader, queries, firstQuery);
   for (uint32_t i = 0; i < iterations; i++) {
     wait(Stage::eComputeShader);
     run(filter, i, 0);
+  }
+  if (afterFilter) {
+    afterFilter();
+    bind();
   }
   cmd.writeTimestamp(Stage::eComputeShader, queries, firstQuery + 1);
   wait(Stage::eComputeShader);

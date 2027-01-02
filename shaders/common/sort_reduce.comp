@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+
+shared uint sums[BLOCK];
+
+void main() {
+  uint i = gl_LocalInvocationIndex, at = gl_GlobalInvocationID.x;
+  sums[i] = at < pass.count ? counters[pass.level + at] : 0u;
+  for (uint half_ = BLOCK / 2u; half_ > 0u; half_ /= 2u) {
+    barrier();
+    if (i < half_) sums[i] += sums[i + half_];
+  }
+  barrier();
+  if (i == 0u) counters[pass.parent + gl_WorkGroupID.x] = sums[0];
+}

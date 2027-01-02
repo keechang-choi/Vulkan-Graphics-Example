@@ -9,16 +9,19 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 
 namespace vge {
 namespace {
 
-const char* const kStepNames[] = {"1 ray casting",       "2 light and shadow",
-                                  "3 mirrors and glass", "4 path tracing",
-                                  "5 less noise",        "6 materials and sky",
-                                  "7 offline renderer",  "8 real time"};
+const char* const kStepNames[] = {
+    "1 ray casting",      "2 light and shadow", "3 mirrors and glass",
+    "4 path tracing",     "5 less noise",       "6 materials and sky",
+    "7 offline renderer", "8 real time",        "9 networks"};
+// The average of the cache starts when it has learned for this many frames.
+constexpr int kFirstLessons = 200;
 constexpr uint32_t kTextures = 16;  // as in closest.rchit
 constexpr int kEnergySize = 32;     // as in bsdf.glsl
 
@@ -50,11 +53,16 @@ StepSettings settingsOf(Step step) {
     s.aperture = 0.035f;
     s.targetSamples = 1024;
   }
-  if (step == Step::kRealtime) {
+  if (step >= Step::kRealtime) {
     s.scene = "models";
     s.realtime = s.energy = s.clearShadows = true;
     s.bounces = 4;
     s.maxBrightness = 20;
+  }
+  if (step == Step::kNetworks) {
+    s.cache = s.learnedFilter = true;
+    // Only glass and mirrors need so many, the others ask the cache.
+    s.bounces = 12;
   }
   return s;
 }
@@ -95,6 +103,9 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--history", opts.history,
                  "Step 8: frames in the average over time, 0: off")
       ->check(CLI::Range(0, 256));
+  app.add_option("--moving-history", opts.movingHistory,
+                 "Step 8: the same where the picture moves")
+      ->check(CLI::Range(1, 256));
   app.add_option("--iterations", opts.iterations,
                  "Step 8: passes of the filter over neighbors")
       ->check(CLI::Range(0, 6));
@@ -102,8 +113,15 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "Step 8: temporal antialiasing");
   app.add_option("--show", opts.show,
                  "Step 8: 0 result, 1 input, 2 after time, 3 after neighbors, "
-                 "4 length of history, 5 variance, 6 normal, 7 color, 8 light")
-      ->check(CLI::Range(0, 8));
+                 "4 length of history, 5 variance, 6 normal, 7 color, 8 light, "
+                 "step 9: 9 chosen width of the filter, 10 only the cache")
+      ->check(CLI::Range(0, 10));
+  app.add_option("--cache", opts.cache,
+                 "Step 9: paths end early, a network knows the rest");
+  app.add_option("--learned-filter", opts.learnedFilter,
+                 "Step 9: a network chooses how far to average");
+  app.add_flag("--check-gradients", opts.checkGradients,
+               "Step 9: compare derivatives with differences at the end");
   app.add_option("--split", opts.split,
                  "Step 8: left part of the window is real time, the rest is "
                  "the average of all samples")
@@ -118,6 +136,14 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--seed", opts.seed, "Other random numbers");
   app.add_option("--output", opts.output,
                  "At the end, write <name>.png and <name>.hdr");
+  app.add_flag("--black-sky", opts.blackSky,
+               "The sky gives light, but is black in the picture");
+  app.add_option("--photos", opts.photos,
+                 "Writes pictures from all around and their cameras to this "
+                 "directory, for radiance_fields. Together with --headless");
+  app.add_option("--photo-count", opts.photoCount,
+                 "Every ninth one is for testing")
+      ->check(CLI::Range(1, 1000));
   app.add_option("--show-paths", opts.showPaths,
                  "Show the paths of a pixel: x y")
       ->expected(2);
@@ -131,8 +157,18 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
     opts = *options;
     return;
   }
+  if (!opts.photos.empty()) opts.step = static_cast<int>(Step::kOffline);
   opts.settings = settingsOf(static_cast<Step>(opts.step));
   StepSettings& s = opts.settings;
+  if (!opts.photos.empty()) {
+    s.scene = "table";
+    s.aperture = 0.f;
+    s.targetSamples = 512;
+    s.clearShadows = s.energy = true;
+    s.maxBrightness = 20;
+    opts.blackSky = true;
+    opts.samplesPerFrame = std::max(opts.samplesPerFrame, 16);
+  }
   if (!opts.scene.empty()) s.scene = opts.scene;
   s.strategy = opts.strategy.value_or(s.strategy);
   s.bounces = opts.bounces.value_or(s.bounces);
@@ -144,11 +180,18 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   s.clearShadows = opts.clearShadows.value_or(s.clearShadows);
   s.maxBrightness = opts.maxBrightness.value_or(s.maxBrightness);
   s.history = opts.history.value_or(s.history);
+  s.movingHistory = opts.movingHistory.value_or(s.movingHistory);
   s.iterations = opts.iterations.value_or(s.iterations);
   s.smoothEdges = opts.smoothEdges.value_or(s.smoothEdges);
+  s.cache = opts.cache.value_or(s.cache);
+  s.learnedFilter = opts.learnedFilter.value_or(s.learnedFilter);
   // Without a window, run until the picture is finished.
   if (headless && opts.targetSamples && *opts.targetSamples > 0 && !maxFrames)
     maxFrames = (*opts.targetSamples - 1) / opts.samplesPerFrame + 1;
+  if (!opts.photos.empty()) {
+    s.targetSamples = std::max(s.targetSamples, 1);
+    maxFrames = std::numeric_limits<uint32_t>::max();  // see nextPhoto()
+  }
 }
 
 void VgeExample::initVulkan() { VgeBase::initVulkan(); }
@@ -180,6 +223,28 @@ void VgeExample::getEnabledFeatures() {
   pipelineFeatures.rayTracingPipeline = true;
   features12.pNext = &structureFeatures;
   structureFeatures.pNext = &pipelineFeatures;
+  // Step 9 adds up derivatives in many threads.
+  networksPossible =
+      Networks::hasShaders(getShadersPath() + "/slang/path_tracer/") &&
+      vgeu::isDeviceExtensionSupported(
+          supportedDeviceExtensions,
+          VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) &&
+      physicalDevice
+          .getFeatures2<vk::PhysicalDeviceFeatures2,
+                        vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>()
+          .get<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>()
+          .shaderBufferFloat32AtomicAdd;
+  if (networksPossible) {
+    enabledDeviceExtensions.push_back(
+        VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+    atomicFloat.shaderBufferFloat32AtomicAdd = true;
+    pipelineFeatures.pNext = &atomicFloat;
+  } else if (opts.settings.cache || opts.settings.learnedFilter) {
+    std::cout << "No networks: they need slangc at build time and a GPU with "
+                 "VK_EXT_shader_atomic_float"
+              << std::endl;
+    opts.settings.cache = opts.settings.learnedFilter = false;
+  }
   deviceCreatepNextChain = &features12;
 }
 
@@ -220,6 +285,7 @@ void VgeExample::prepare() {
                                       kTimestamps * MAX_CONCURRENT_FRAMES));
   orbitAngle = opts.orbitFrom;
   if (opts.orbitFrom != 0.f) moveCamera();
+  if (!opts.photos.empty()) placePhotoCamera();
   createDescriptors();
   createRayTracingPipeline();
   createShaderBindingTable();
@@ -320,7 +386,10 @@ void VgeExample::createDescriptors() {
           {Type::eStorageBuffer, rays},                   // table of the sky
           {Type::eStorageBuffer, rays},                   // lights
           {Type::eStorageBuffer, rays | Stage::eVertex},  // paths
-          {Type::eStorageBuffer, rays}},                  // energy
+          {Type::eStorageBuffer, rays},                   // energy
+          {Type::eStorageBuffer, rays},                   // asks
+          {Type::eStorageBuffer, rays},                   // lessons
+          {Type::eStorageBuffer, Stage::eCompute}},       // levels
       MAX_CONCURRENT_FRAMES);
   const vk::DescriptorImageInfo sky = environment->image->descriptorImageInfo(
       *environment->sampler, vk::ImageLayout::eShaderReadOnlyOptimal);
@@ -352,7 +421,37 @@ void VgeExample::createDescriptors() {
   realtime = std::make_unique<Realtime>(
       device, globalAllocator->getAllocator(), pipelineCache,
       getShadersPath() + "/path_tracer/", descriptors->layout());
+  networks = std::make_unique<Networks>(
+      device, globalAllocator->getAllocator(), queue, commandPool,
+      pipelineCache, getShadersPath() + "/slang/path_tracer/",
+      realtime->layout(), networksPossible);
   windowResized();
+}
+
+bool VgeExample::usesNetworks() const {
+  const StepSettings& s = opts.settings;
+  return s.realtime && (s.cache || s.learnedFilter);
+}
+
+Networks::Settings VgeExample::networkSettings() const {
+  Networks::Settings n;
+  n.cache = opts.settings.cache;
+  n.filter = opts.settings.learnedFilter;
+  n.moving = glm::vec3(previousCamera) != glm::vec3(lastCamera);
+  n.limit = static_cast<float>(opts.settings.maxBrightness);
+  return n;
+}
+
+// Their buffers are large, so they only exist while something uses them.
+void VgeExample::resizeNetworks() {
+  networksReady = usesNetworks();
+  networks->resize(
+      swapChainData->swapChainExtent, networksReady,
+      vk::DescriptorImageInfo(nullptr, *accumulated->getImageView(),
+                              vk::ImageLayout::eGeneral));
+  descriptors->writeAll(13, networks->asks().descriptorInfo());
+  descriptors->writeAll(14, networks->lessons().descriptorInfo());
+  descriptors->writeAll(15, networks->levels().descriptorInfo());
 }
 
 void VgeExample::createRayTracingPipeline() {
@@ -476,6 +575,7 @@ void VgeExample::windowResized() {
   displayDescriptors->writeAll(
       1, vk::DescriptorImageInfo(nullptr, *realtime->result().getImageView(),
                                  vk::ImageLayout::eGeneral));
+  resizeNetworks();
   hasHistory = false;
   samples = 0;
 }
@@ -508,6 +608,46 @@ void VgeExample::moveCamera() {
   viewerTransform.rotation = camera.getRotationYXZ();
 }
 
+// Evenly over the part of a sphere that is above the table: Fibonacci's spiral
+void VgeExample::placePhotoCamera() {
+  constexpr float kDistance = 6.6f, kLow = 0.12f, kHigh = 0.96f;
+  const float height = kLow + (kHigh - kLow) *
+                                  (static_cast<float>(photo) + 0.5f) /
+                                  static_cast<float>(opts.photoCount);
+  const float angle = 2.3999632f * static_cast<float>(photo);
+  const float r = std::sqrt(1.f - height * height);
+  const glm::vec3 target{0.f, -0.55f, 0.f};  // up is -y
+  camera.setViewTarget(
+      target + kDistance *
+                   glm::vec3{r * std::cos(angle), -height, r * std::sin(angle)},
+      target);
+  viewerTransform.translation = camera.getPosition();
+  viewerTransform.rotation = camera.getRotationYXZ();
+}
+
+void VgeExample::nextPhoto() {
+  const std::string name = std::to_string(1000 + photo).substr(1);
+  savePicture(opts.photos + "/" + name, false);
+  std::ofstream file(opts.photos + "/cameras.txt",
+                     photo == 0 ? std::ios::trunc : std::ios::app);
+  if (photo == 0) {
+    file << "# name use tan(half the angle of view), x and y; then the camera "
+            "to the world, 3 x 4 by rows.\n# A pixel at -1 to 1, y down, looks "
+            "along (x tan, y tan, 1).\n";
+  }
+  const glm::mat4 view = camera.getInverseView();
+  file << name << ".png " << (photo % 9 == 4 ? "test" : "train") << " "
+       << ubo.lens.x << " " << ubo.lens.y;
+  for (int row = 0; row < 3; row++)
+    for (int column = 0; column < 4; column++) file << " " << view[column][row];
+  file << "\n";
+  photo++;
+  if (photo < opts.photoCount)
+    placePhotoCamera();
+  else
+    maxFrames = getSubmittedFrames();
+}
+
 void VgeExample::updateUniforms() {
   const StepSettings& s = opts.settings;
   ubo.inverseView = camera.getInverseView();
@@ -518,10 +658,17 @@ void VgeExample::updateUniforms() {
                 s.integrator == 3 ? s.aperture : 0.f, opts.focusDistance);
   ubo.environment = glm::vec4(scene->hasSky ? opts.skyIntensity : 0.f,
                               opts.skyRotation, 0.f, 0.f);
-  ubo.repair = glm::uvec4(s.energy, s.clearShadows, s.history, 0);
+  ubo.repair = glm::uvec4(s.energy, s.clearShadows, s.history, opts.blackSky);
   if (!scene->hasSky) ubo.environment.x = 0.f;
   if (scene->whiteSky) ubo.environment.x = 1.f;
-  if (s.realtime) ubo.lens.z = 0.f;  // everything is sharp
+  if (s.realtime) {
+    ubo.lens.z = 0.f;  // everything is sharp
+    ubo.learned = glm::uvec4(s.cache, s.learnedFilter,
+                             s.cache ? Networks::kCacheLessons : 0,
+                             Networks::kFilterLessons);
+  } else {
+    ubo.learned = glm::uvec4(0);
+  }
   ubo.frame = glm::uvec4(0, 0, opts.seed, scene->lights.size());
   ubo.mode = glm::uvec4(s.integrator, opts.view, s.strategy, s.bounces);
   ubo.flags =
@@ -533,6 +680,8 @@ void VgeExample::updateUniforms() {
     lastUbo = ubo;
     samples = 0;
   }
+  if (s.realtime && s.cache && networks->cacheSteps() < kFirstLessons)
+    samples = 0;
   if (samples == 0) renderSeconds = 0.f;
 
   samplesThisFrame = opts.samplesPerFrame;
@@ -551,11 +700,12 @@ void VgeExample::updateUniforms() {
     current.realtime =
         glm::uvec4(1, frameNumber, opts.show, hasHistory ? 1 : 0);
     const uint32_t i = 1 + frameNumber % 64;
-    current.jitter =
-        glm::vec4(halton(i, 2) - 0.5f, halton(i, 3) - 0.5f, 0.f, 0.f);
+    current.jitter = glm::vec4(halton(i, 2) - 0.5f, halton(i, 3) - 0.5f,
+                               static_cast<float>(s.movingHistory), 0.f);
     current.previousViewProjection = previousViewProjection;
     current.previousCamera = previousCamera;
     previousViewProjection = ubo.projection * ubo.view;
+    lastCamera = previousCamera;
     previousCamera = glm::vec4(camera.getPosition(), 1.f);
     realtime->nextFrame();
   }
@@ -578,6 +728,10 @@ void VgeExample::render() {
   device.resetFences(*waitFences[currentFrameIndex]);
   prepareFrame();
   readTimes();
+  if (usesNetworks() != networksReady) {
+    device.waitIdle();
+    resizeNetworks();
+  }
   if (opts.orbit != 0.f && !paused && drawnFrames > 1) {
     orbitAngle += opts.orbit * std::min(frameTimer, 0.1f);
     moveCamera();
@@ -605,6 +759,9 @@ void VgeExample::render() {
                *waitFences[currentFrameIndex]);
   submitFrame();
   samples += samplesThisFrame;
+  if (!opts.photos.empty() && photo < opts.photoCount &&
+      samples >= static_cast<uint32_t>(opts.settings.targetSamples))
+    nextPhoto();
 }
 
 void VgeExample::readTimes() {
@@ -675,36 +832,50 @@ void VgeExample::recordCommands() {
       vk::AccessFlagBits::eShaderWrite,
       vk::PipelineStageFlagBits::eRayTracingShaderKHR,
       vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
-  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
-                     firstQuery);
-  if (samplesThisFrame > 0) {
+  const auto stamp = [&](uint32_t i) {
+    cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
+                       firstQuery + i);
+  };
+  const auto traceRays = [&](uint32_t mode, uint32_t x, uint32_t y) {
     cmd.bindPipeline(vk::PipelineBindPoint::eRayTracingKHR, *rayPipeline);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eRayTracingKHR, *rayLayout, 0,
                            {(*descriptors)[currentFrameIndex], realtime->set()},
                            nullptr);
-    cmd.pushConstants<RayConstants>(
-        *rayLayout, vk::ShaderStageFlagBits::eRaygenKHR, 0, RayConstants{});
+    cmd.pushConstants<RayConstants>(*rayLayout,
+                                    vk::ShaderStageFlagBits::eRaygenKHR, 0,
+                                    RayConstants{glm::uvec2(0), mode, 0});
     // Like a dispatch: the ray generation shader runs once per pixel.
-    cmd.traceRaysKHR(raygenRegion, missRegion, hitRegion, {}, extent.width,
-                     extent.height, 1);
+    cmd.traceRaysKHR(raygenRegion, missRegion, hitRegion, {}, x, y, 1);
+  };
+  const Networks::Settings network = networkSettings();
+  stamp(0);
+  if (usesNetworks()) {
+    traceRays(2, ubo.learned.z + ubo.learned.w, 1);
+    networks->learnCache(cmd, realtime->set(), network);
   }
-  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
-                     firstQuery + 1);
+  stamp(1);
+  if (samplesThisFrame > 0) traceRays(0, extent.width, extent.height);
+  stamp(2);
+  if (s.realtime && s.cache) networks->answer(cmd, realtime->set(), network);
+  stamp(3);
   if (s.realtime) {
     // Two of the pictures to look at come from the middle of the way.
-    const int iterations = opts.show == 2 ? 0 : s.iterations;
-    realtime->record(cmd, (*descriptors)[currentFrameIndex], iterations,
-                     s.smoothEdges && opts.show != 2 && opts.show != 3,
-                     *queryPool, firstQuery + 2);
+    const bool chooses = s.learnedFilter && opts.show != 2;
+    const int iterations = opts.show == 2 ? 0
+                           : chooses      ? Networks::kFilterPasses
+                                          : s.iterations;
+    realtime->record(
+        cmd, (*descriptors)[currentFrameIndex], iterations,
+        s.smoothEdges && opts.show != 2 && opts.show != 3, *queryPool,
+        firstQuery + 4,
+        chooses ? [&] { networks->chooseFilter(cmd, realtime->set(), network); }
+                : std::function<void()>());
     vgeu::memoryBarrier(cmd, vk::PipelineStageFlagBits::eComputeShader,
                         vk::AccessFlagBits::eShaderWrite,
                         vk::PipelineStageFlagBits::eFragmentShader,
                         vk::AccessFlagBits::eShaderRead);
   } else {
-    for (uint32_t i = 2; i < kTimestamps; i++) {
-      cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
-                         firstQuery + i);
-    }
+    for (uint32_t i = 4; i < kTimestamps; i++) stamp(i);
   }
   vgeu::memoryBarrier(cmd, vk::PipelineStageFlagBits::eRayTracingShaderKHR,
                       vk::AccessFlagBits::eShaderWrite,
@@ -740,7 +911,7 @@ void VgeExample::recordCommands() {
 
 // Reads the picture back: as it is on the screen, and with the real
 // brightness values.
-void VgeExample::savePicture(const std::string& path) {
+void VgeExample::savePicture(const std::string& path, bool withLight) {
   device.waitIdle();
   const vk::Extent2D extent = swapChainData->swapChainExtent;
   const size_t count = size_t{extent.width} * extent.height;
@@ -791,19 +962,26 @@ void VgeExample::savePicture(const std::string& path) {
   const int w = static_cast<int>(extent.width);
   const int h = static_cast<int>(extent.height);
   if (!stbi_write_png((path + ".png").c_str(), w, h, 3, screen.data(), 3 * w) ||
-      !stbi_write_hdr((path + ".hdr").c_str(), w, h, 3, &light[0].x))
+      (withLight &&
+       !stbi_write_hdr((path + ".hdr").c_str(), w, h, 3, &light[0].x)))
     throw std::runtime_error("failed to write " + path);
-  message = "saved " + path + ".png and .hdr";
+  message = "saved " + path + (withLight ? ".png and .hdr" : ".png");
   std::cout << message << ", " << samples << " samples per pixel" << std::endl;
 }
 
 void VgeExample::renderLoopEnding() {
   if (!opts.output.empty() && !restart) savePicture(opts.output);
   if (maxFrames) {
-    std::cout << "GPU: rays " << gpuTimes[0] << " ms, time " << gpuTimes[1]
-              << " ms, neighbors " << gpuTimes[2] << " ms, edges "
-              << gpuTimes[3] << " ms, camera at " << orbitAngle << " degrees"
+    std::cout << "GPU: lessons " << gpuTimes[0] << " ms, rays " << gpuTimes[1]
+              << " ms, answers " << gpuTimes[2] << " ms, time " << gpuTimes[3]
+              << " ms, neighbors " << gpuTimes[4] << " ms, edges "
+              << gpuTimes[5] << " ms, camera at " << orbitAngle << " degrees"
               << std::endl;
+  }
+  if (opts.checkGradients && usesNetworks()) {
+    device.waitIdle();
+    if (networks->checkGradients(realtime->set(), networkSettings()) > 0)
+      throw std::runtime_error("some derivatives are wrong");
   }
 }
 
@@ -877,14 +1055,24 @@ void VgeExample::onUpdateUIOverlay() {
   if (s.realtime &&
       ImGui::CollapsingHeader("real time", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Text("rays %.2f, time %.2f, neighbors %.2f, edges %.2f ms",
-                gpuTimes[0], gpuTimes[1], gpuTimes[2], gpuTimes[3]);
+                gpuTimes[1], gpuTimes[3], gpuTimes[4], gpuTimes[5]);
+    if (networksPossible) {
+      if (usesNetworks()) {
+        ImGui::Text("lessons %.2f, answers of the cache %.2f ms", gpuTimes[0],
+                    gpuTimes[2]);
+      }
+      ImGui::Checkbox("cache of light", &s.cache);
+      ImGui::SameLine();
+      ImGui::Checkbox("learned filter", &s.learnedFilter);
+    }
     ImGui::SliderFloat("split", &opts.split, 0.f, 1.f);
     ImGui::TextUnformatted("right: average, starts again when you move");
     ImGui::Combo("picture", &opts.show,
                  "result\0input: one path per pixel\0after time\0after "
                  "neighbors\0length of history\0variance\0normal\0color\0"
-                 "light\0");
+                 "light\0width of the filter\0only the cache\0");
     ImGui::SliderInt("frames in average", &s.history, 0, 128);
+    ImGui::SliderInt("frames in motion", &s.movingHistory, 1, 128);
     ImGui::SliderInt("passes over neighbors", &s.iterations, 0, 6);
     ImGui::Checkbox("smooth edges", &s.smoothEdges);
     ImGui::SliderFloat("orbit", &opts.orbit, -90.f, 90.f);

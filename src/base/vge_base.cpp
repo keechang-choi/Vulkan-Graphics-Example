@@ -363,7 +363,7 @@ void VgeBase::submitFrame() {
   if (maxFrames) {
     const auto now = std::chrono::high_resolution_clock::now();
     if (submittedFrames == warmUpFrames + 1) measureStart = now;
-    if (submittedFrames == *maxFrames) measureEnd = now;
+    measureEnd = now;  // an example may end earlier or later than planned
   }
   if (!screenshotPath.empty() && submittedFrames == maxFrames) {
     vgeu::savePresentImage(physicalDevice, device, commandPool, queue,

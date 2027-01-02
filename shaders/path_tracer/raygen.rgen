@@ -7,6 +7,7 @@
 #include "bsdf.glsl"
 #include "lights.glsl"
 #include "realtime.glsl"
+#include "learned.glsl"
 
 // Runs once per pixel and frame, and decides which rays to send. The four
 // integrators below answer the same question, each better than the one before:
@@ -20,7 +21,7 @@ layout(std430, set = 0, binding = 11) writeonly buffer Paths { LineVertex lineVe
 
 layout(push_constant) uniform Pass {
   uvec2 pixel;      // that is shown
-  uint showPaths;   // 1: write lines instead of a picture
+  uint showPaths;   // 1: write lines instead of a picture, 2: lessons
   uint linesPerPath;
 } pass;
 
@@ -183,11 +184,11 @@ float directionPdf(Surface surface, vec3 V, vec3 L) {
   return frame.flags.x == 0 ? 1.0 / (2.0 * PI) : pdf(surface, V, L);
 }
 
-// Light that arrives directly from a random point of the lights and the sky
-vec3 sampleLights(Hit h, Surface surface, mat3 toWorld, vec3 V) {
+// Light that arrives directly from a random point of the lights and the sky.
+// both: a path that goes on may find the same light.
+vec3 sampleLights(Hit h, Surface surface, mat3 toWorld, vec3 V, bool both) {
   vec3 sum = vec3(0.0);
   vec3 origin = leaveSurface(h.position, h.geometricNormal);
-  bool both = frame.mode.z == kBoth;
 
   if (frame.frame.w > 0) {
     int i = min(int(random() * float(frame.frame.w)), int(frame.frame.w) - 1);
@@ -254,6 +255,18 @@ vec3 averageReflection(vec3 f0, float roughness, float cosV) {
   return f0 * ab.x + ab.y;
 }
 
+// For step 9: where in asks[] this path may leave a question, below 0: nowhere
+int askIndex = -1;
+bool teaches = false;     // the path only looks for a lesson
+bool teaching = false;    // and has found its place
+int lessonIndex = 0;
+
+// A network cannot know what a shiny surface reflects. There the path goes on.
+bool canAsk(Surface surface, float roughness, vec3 reflection) {
+  return surface.mirror || roughness > 0.4 ||
+         (roughness > 0.15 && luminance(reflection) < 0.25 * luminance(surface.diffuse));
+}
+
 void foundSurface(vec3 color, vec3 normal, float distance, uint object, float blur) {
   first.color = max(color, vec3(0.01));
   first.guide = Guide(normal, distance, object > 0 ? object | through : 0, blur);
@@ -262,6 +275,8 @@ void foundSurface(vec3 color, vec3 normal, float distance, uint object, float bl
 
 vec3 tracePath(vec3 origin, vec3 direction) {
   float traveled = 0.0;
+  int surfaces = 0;  // that scatter light, so far
+  int last = int(frame.mode.w);
   bool split = false;    // both ways of a smooth surface were taken already
   bool counted = false;  // sampleLights() did not care about glass after this
   vec3 light = vec3(0.0);
@@ -284,6 +299,7 @@ vec3 tracePath(vec3 origin, vec3 direction) {
                      : powerHeuristic(bsdfPdf, environmentPdf(direction));
       }
       if (counted && chosen && frame.repair.y == 1) weight = 0.0;
+      if (depth == 0 && frame.repair.w == 1) weight = 0.0;
       if (weight > 0.0) light += throughput * background(direction) * weight;
       if (looking) {
         first.direct = light;
@@ -308,7 +324,7 @@ vec3 tracePath(vec3 origin, vec3 direction) {
       first.direct = light;
       if (h.light >= 0) foundSurface(vec3(1.0), h.normal, traveled, h.object + 1, 1.0);
     }
-    if (h.light >= 0 || depth >= int(frame.mode.w)) break;
+    if (h.light >= 0 || depth >= last) break;
 
     // Glass: reflect or refract, chosen at random as often as light does it
     if (h.refraction > 0.0) {
@@ -389,7 +405,48 @@ vec3 tracePath(vec3 origin, vec3 direction) {
     } else {
       // This branch runs less often than once per path, so it counts more.
       if (surface.mirror && !both) throughput /= 1.0 - surface.specularChance;
-      if (!onlyBsdf) light += throughput * sampleLights(h, surface, toWorld, V);
+      bool starts = false;
+      // To look at the cache, ask at once.
+      bool early = frame.realtime.z == 10;
+      if (askIndex >= 0 && !both && (surfaces > 0 || early)) {
+        vec3 reflection =
+            surface.mirror ? vec3(0.0) : averageReflection(surface.f0, h.roughness, V.z);
+        vec3 color = max(surface.diffuse + reflection, vec3(1e-3));
+        if (canAsk(surface, h.roughness, reflection)) {
+          Ask ask = Ask(h.position, packDirection(normal), throughput * color,
+                        packDirection(-direction), h.roughness, 1, vec2(0.0));
+          if (early && !teaches) {
+            light = vec3(0.0);
+            first.color = vec3(1.0);
+            ask.weight = vec3(1.0);
+            asks[askIndex] = ask;
+            break;
+          }
+          if (!teaches || teaching) {
+            // The path ends here. Nobody else finds the lights now, so this
+            // counts in full.
+            light += throughput * sampleLights(h, surface, toWorld, V, false);
+            asks[askIndex] = ask;
+            break;
+          }
+          if (random() * 10.0 < float(kLessonChance)) {
+            teaching = starts = true;
+            // Written at once. Kept in variables until the end of the path, one in
+            // fifteen came back as garbage on an RTX 3070 Ti.
+            lessons[lessonIndex].place = ask;
+            lessons[lessonIndex].light = vec4(color, 0.0);
+            light = vec3(0.0);
+            throughput = vec3(1.0);
+            last = depth + int(frame.mode.w);
+          }
+        } else if (early && !teaches) {
+          light = vec3(0.0);  // black: would go on
+          break;
+        }
+      }
+      surfaces++;
+      if (!starts && !onlyBsdf)
+        light += throughput * sampleLights(h, surface, toWorld, V, frame.mode.z == kBoth);
       counted = !onlyBsdf;
 
       vec3 L;
@@ -412,6 +469,8 @@ vec3 tracePath(vec3 origin, vec3 direction) {
       if (dot(direction, h.geometricNormal) <= 0.0) break;
       origin = leaveSurface(h.position, h.geometricNormal);
       chosen = false;
+      // Who asks has already counted the lights.
+      if (starts) bsdfPdf = 0.0;
     }
 
     // Russian roulette: give up paths that hardly count any more. Those that
@@ -459,10 +518,15 @@ vec3 limited(vec3 v) {
 }
 
 // One path, taken apart into light, color of the surface, and the rest
-void realtimeSample(ivec2 pixel) {
+void realtimeSample(ivec2 pixel, ivec2 size) {
+  int asksAt = 2 * (pixel.y * size.x + pixel.x);
+  if (frame.learned.x == 1) {
+    asks[asksAt].used = asks[asksAt + 1].used = 0;
+    askIndex = asksAt;
+  }
   startRandom(uvec2(pixel), frame.realtime.y, frame.frame.z);
   vec3 origin, direction;
-  cameraRay(vec2(pixel) + 0.5 + frame.jitter.xy, vec2(gl_LaunchSizeEXT.xy), origin, direction);
+  cameraRay(vec2(pixel) + 0.5 + frame.jitter.xy, vec2(size), origin, direction);
   first = FirstSurface(vec3(0.0), vec3(1.0), Guide(-direction, kFar, 0, 1.0));
   otherWeight = vec3(0.0);
   looking = true;
@@ -471,8 +535,13 @@ void realtimeSample(ivec2 pixel) {
   looking = false;
   vec3 direct = finite(first.direct);
   vec3 light = max(total - direct, 0.0) / first.color;
+  if (askIndex >= 0) {
+    asks[asksAt].weight /= first.color;
+    askIndex++;
+  }
   if (luminance(otherWeight) > 0.0) {
     vec3 other = otherWeight * finite(tracePath(otherOrigin, otherDirection));
+    if (askIndex >= 0) asks[askIndex].weight *= otherWeight;
     total += other;
     direct += limited(other);
   }
@@ -486,7 +555,46 @@ void realtimeSample(ivec2 pixel) {
   imageStore(accumulated, pixel, before + vec4(total, 1.0));
 }
 
+// Paths that only teach. First those for the cache: the path goes on from a
+// place where others would ask, and what it finds is the answer. Then those for
+// the filter: a second path through a pixel.
+void lesson(int i, ivec2 size) {
+  startRandom(uvec2(i, 0x7fffffffu), frame.realtime.y, frame.frame.z);
+  ivec2 pixel = min(ivec2(random2() * vec2(size)), size - 1);
+  int asksAt = 2 * size.x * size.y + i;
+  asks[asksAt].used = 0;
+  askIndex = frame.learned.x == 1 ? asksAt : -1;
+  vec3 origin, direction;
+  cameraRay(vec2(pixel) + 0.5 + frame.jitter.xy, vec2(size), origin, direction);
+  lessons[i].place.used = 0;
+  if (i < int(frame.learned.z)) {
+    teaches = true;
+    lessonIndex = i;
+    vec3 light = finite(tracePath(origin, direction));
+    if (!teaching) asks[askIndex].used = 0;
+    if (!teaching) return;
+    vec3 color = lessons[i].light.rgb;
+    asks[askIndex].weight /= color;
+    lessons[i].light = vec4(light / color, 1.0);
+    return;
+  }
+  first = FirstSurface(vec3(0.0), vec3(1.0), Guide(-direction, kFar, 0, 1.0));
+  looking = true;
+  through = 0;
+  vec3 light = finite(tracePath(origin, direction));
+  looking = false;
+  if (first.guide.object == 0) return;
+  light = max(light - finite(first.direct), 0.0) / first.color;
+  if (askIndex >= 0) asks[askIndex].weight /= first.color;
+  lessons[i].place.used = pixel.y * size.x + pixel.x + 1;
+  lessons[i].light = vec4(light, 1.0);
+}
+
 void main() {
+  if (pass.showPaths == 2) {
+    lesson(int(gl_LaunchIDEXT.x), imageSize(noisyLight));
+    return;
+  }
   if (pass.showPaths == 1) {
     // One path per invocation, all from the same pixel
     vec2 size = vec2(imageSize(accumulated));
@@ -505,7 +613,7 @@ void main() {
 
   ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
   if (frame.realtime.x == 1) {
-    realtimeSample(pixel);
+    realtimeSample(pixel, ivec2(gl_LaunchSizeEXT.xy));
     return;
   }
   vec3 sum = vec3(0.0);

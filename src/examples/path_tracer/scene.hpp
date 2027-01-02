@@ -80,8 +80,9 @@ private:
   };
 
   void createCornellBox();
+  void createRoom();
   void createSpheres();
-  void createModels();
+  void createModels(bool onTable);
   void createLightTest();
   void createGlass();
   void createFurnace();

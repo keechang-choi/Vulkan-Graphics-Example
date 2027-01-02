@@ -1,6 +1,7 @@
 #pragma once
 
 #include "environment.hpp"
+#include "networks.hpp"
 #include "realtime.hpp"
 #include "scene.hpp"
 #include "vge_base.hpp"
@@ -25,7 +26,8 @@ enum class Step : int {
   kMaterials,     // rough metal, textures, light from the sky
   kOffline,       // lens, many samples, files
   kRealtime,      // one path per pixel and frame, and its noise removed
-  kCount = kRealtime,
+  kNetworks,      // that learn light and how to filter while it runs
+  kCount = kNetworks,
 };
 
 // What each step sets. The user interface can change all of it.
@@ -44,13 +46,16 @@ struct StepSettings {
   int maxBrightness = 0;      // of a sample, 0: no limit
   bool realtime = false;
   int history = 32;         // frames in the average over time, 0: off
+  int movingHistory = 8;    // the same where the picture moves
   int iterations = 5;       // of the filter over neighbors
   bool smoothEdges = true;  // temporal antialiasing
+  bool cache = false;       // paths end early, a network knows the rest
+  bool learnedFilter = false;
 };
 StepSettings settingsOf(Step step);
 
 struct Options {
-  int step = static_cast<int>(Step::kCount);
+  int step = static_cast<int>(Step::kRealtime);
   StepSettings settings;
   int view = 0;  // of step 1
   int samplesPerFrame = 1;
@@ -64,13 +69,18 @@ struct Options {
   float orbit = 0.f;   // degrees per second around the target
   float orbitFrom = 0.f;
   float focusDistance = 0.f;
-  std::string output;  // written at the end, without the extension
+  std::string output;     // written at the end, without the extension
+  bool blackSky = false;  // still a light, but not visible itself
+  std::string photos;     // directory for pictures from all around
+  int photoCount = 72;
 
   // Only from the command line
   std::string scene;
   std::optional<int> strategy, bounces, targetSamples, maxBrightness, history,
-      iterations;
-  std::optional<bool> importance, roulette, energy, clearShadows, smoothEdges;
+      movingHistory, iterations;
+  std::optional<bool> importance, roulette, energy, clearShadows, smoothEdges,
+      cache, learnedFilter;
+  bool checkGradients = false;
   std::optional<float> aperture;
   std::vector<int> showPaths;  // pixel
   std::vector<float> moveCamera;
@@ -92,6 +102,7 @@ struct FrameUbo {
   glm::vec4 previousCamera{0.f};
   glm::vec4 jitter{0.f};
   glm::uvec4 realtime{0};
+  glm::uvec4 learned{0};
 };
 
 struct RayConstants {
@@ -133,6 +144,9 @@ private:
   void createDisplayPipelines();
 
   void createEnergyTable();
+  void resizeNetworks();
+  bool usesNetworks() const;
+  Networks::Settings networkSettings() const;
 
   void updateMouse();
   void moveCamera();
@@ -140,11 +154,16 @@ private:
   void updateUniforms();
   void recordCommands();
   void tracePathsOfPixel();
-  void savePicture(const std::string& path);
+  void savePicture(const std::string& path, bool withLight = true);
+  void placePhotoCamera();
+  void nextPhoto();
 
   std::unique_ptr<Scene> scene;
   std::unique_ptr<Environment> environment;
   std::unique_ptr<Realtime> realtime;
+  std::unique_ptr<Networks> networks;
+  bool networksPossible = false;
+  bool networksReady = false;  // their buffers have a place for every pixel
   std::unique_ptr<vgeu::VgeuBuffer> energyTable;
 
   // Sum of all samples of each pixel, w: their number
@@ -179,10 +198,12 @@ private:
   vk::PhysicalDeviceVulkan12Features features12;
   vk::PhysicalDeviceAccelerationStructureFeaturesKHR structureFeatures;
   vk::PhysicalDeviceRayTracingPipelineFeaturesKHR pipelineFeatures;
+  vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT atomicFloat;
 
   FrameUbo ubo;
   FrameUbo lastUbo;
-  uint32_t samples = 0;           // in the picture
+  uint32_t samples = 0;  // in the picture
+  int photo = 0;
   uint32_t samplesThisFrame = 0;  // 0: the picture is finished
   float renderSeconds = 0.f;
   float orbitAngle = 0.f;
@@ -190,8 +211,10 @@ private:
   bool hasHistory = false;
   glm::mat4 previousViewProjection{1.f};
   glm::vec4 previousCamera{0.f};
-  // Milliseconds: rays, average over time, over neighbors, smooth edges
-  static constexpr uint32_t kTimestamps = 5;
+  glm::vec4 lastCamera{0.f};  // the one before
+  // Milliseconds: lessons, rays, answers of the cache, average over time, over
+  // neighbors, smooth edges
+  static constexpr uint32_t kTimestamps = 7;
   vk::raii::QueryPool queryPool = nullptr;
   std::array<float, kTimestamps - 1> gpuTimes{};
   uint32_t drawnFrames = 0;

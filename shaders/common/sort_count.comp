@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+#include "sort_digits.glsl"
+
+void main() {
+  uint i = gl_LocalInvocationIndex, at = gl_GlobalInvocationID.x;
+  bool valid = at < pass.count;
+  collectDigits(i, valid, valid ? digitOf(keysIn[at]) : 0u);
+  if (i >= DIGITS) return;
+  uint sum = 0u;
+  for (uint word = 0u; word < 8u; word++) sum += bitCount(masks[i * 8u + word]);
+  uint blocks = (pass.count + BLOCK - 1u) / BLOCK;
+  counters[i * blocks + gl_WorkGroupID.x] = sum;
+}
