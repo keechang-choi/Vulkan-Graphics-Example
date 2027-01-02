@@ -281,7 +281,7 @@ Table crystals() {
 
 Table rain() {
   std::vector<glm::dvec3> bins(kAngles, glm::dvec3{0.0});
-  constexpr int kRays = 200000;
+  constexpr int kRays = 40000;
   for (int channel = 0; channel < 3; channel++) {
     const double index = kWater[channel];
     for (int i = 0; i < kRays; i++) {
