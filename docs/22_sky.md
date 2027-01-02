@@ -87,7 +87,7 @@
 | mixed | 1.7 ms | 14.7 ms | 0.2 ms |
 | storm | 1.8 ms | 13.2 ms | 0.2 ms |
 | overcast | 1.4~2.5 ms | 22.3 ms | 0.2 ms |
-| rain | 1.4~2.5 ms | 28.3 ms | 0.2 ms |
+| rain | 1.5 ms | 28.3 ms | 0.2 ms |
 
 ## 구름 속을 걷는 계산
 
