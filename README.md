@@ -191,6 +191,7 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - the same in real time: one path per pixel, averaged over frames and neighbors (SVGF, TAA)
 - click a pixel to see the paths of its rays
 - needs a GPU with `VK_KHR_ray_tracing_pipeline`
+- step 9 learns while it draws: a network that knows the indirect light, and one that chooses the filter (needs `slangc`)
 - docs: [13_path_tracer.md](docs/13_path_tracer.md)
 
 ### [portals](src/examples/portals)

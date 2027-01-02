@@ -19,7 +19,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 10 | [paint_splatter](../src/examples/paint_splatter) | GPU PBF 유체, 스크린 스페이스 액체 렌더링, 물감 퇴적/건조, 진자 분사, 크라운 | [09_paint_splatter.md](09_paint_splatter.md) |
 | 11 | [multithreading](../src/examples/multithreading) | 여러 스레드의 커맨드 기록, 시뮬레이션·렌더 스레드 분리 | [11_multithreading.md](11_multithreading.md) |
 | 12 | [fur](../src/examples/fur) | Shell, GPU 시뮬레이션 strand, Kajiya-Kay/Marschner | [12_fur.md](12_fur.md) |
-| 13 | [path_tracer](../src/examples/path_tracer) | 하드웨어 레이 트레이싱, Whitted, path tracing, MIS, HDR 저장 | [13_path_tracer.md](13_path_tracer.md) |
+| 13 | [path_tracer](../src/examples/path_tracer) | 하드웨어 레이 트레이싱, Whitted, path tracing, MIS, HDR 저장, 그리면서 배우는 간접광 캐시 | [13_path_tracer.md](13_path_tracer.md) |
 | 14 | [portals](../src/examples/portals) | 스텐실 거울·유리창·포탈, 재귀, 광선과 비교 | [14_portals.md](14_portals.md) |
 | 15 | [oit](../src/examples/oit) | 순서에 상관없는 투명 여덟 가지: peeling, linked list, weighted, moments, stochastic, 광선 | [15_oit.md](15_oit.md) |
 | 16 | [antialiasing](../src/examples/antialiasing) | SSAA, MSAA, 알파 투 커버리지, FXAA, SMAA 방식, TAA, 셰이더 거르기의 결과와 비용 비교 | [16_antialiasing.md](16_antialiasing.md) |

@@ -19,8 +19,8 @@ differentiated?
 
 ## Status, 2027-01-02
 
-Stages 1 to 4 are done. Stage 5 has a design
-(`2027-01-02-neural-path-tracing-design.md`) and no code yet. The branch is merged when all five are done.
+All five stages are done. Stage 5 is step 9 of `path_tracer`
+(`2027-01-02-neural-path-tracing-design.md`). The branch is merged when all five are done.
 
 ## Shared parts
 

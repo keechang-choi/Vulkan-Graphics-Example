@@ -40,6 +40,16 @@ If step 8 stays better, that is the result.
 - cache against indirect light from many paths, at chosen points
 - with a cache that is never asked, the picture is the one of step 8
 
+## What changed
+
+- The learned filter does not choose tolerances but how to mix the light after 0 to
+  5 passes. So the derivative does not have to go through the passes.
+- The networks are only in Slang. Rays write down questions, a compute shader
+  answers them.
+- Step 9 allows 12 bounces: only glass and mirrors use them.
+- Results are in `docs/13_path_tracer.md`: the cache pays off in closed rooms, the
+  learned filter hardly helps, and could not have helped much.
+
 ## Limits
 
 Only the camera moves, as in step 8. Cooperative vectors are not used: the driver

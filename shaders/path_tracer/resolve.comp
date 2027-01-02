@@ -80,6 +80,12 @@ void main() {
     case 6: color = g.object == 0 ? vec3(0.0) : g.normal * vec3(0.5, -0.5, -0.5) + 0.5; break;
     case 7: color = imageLoad(surfaceColor, pixel).rgb; break;
     case 8: color = light(pixel); break;
+    case 9: {  // what the learned filter has chosen: blue sharp, yellow blurred
+      float far = imageLoad(moments, pixel).w;
+      color = g.object == 0 ? vec3(0.0) : mix(vec3(0.01, 0.05, 0.3), vec3(0.9, 0.6, 0.05), far);
+      break;
+    }
+    case 10: color = imageLoad(noisyLight, pixel).rgb; break;  // only the cache
   }
   imageStore(shown, pixel, vec4(color, 1.0));
 }

@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "scene.glsl"
 #include "realtime.glsl"
+#include "levels.glsl"
 
 // Step 2 of 3: average over neighbors that lie on the same surface. Runs a few
 // times, and each time the 5x5 samples are twice as far apart. Five passes
@@ -70,6 +71,7 @@ void main() {
   }
   if ((pass.iteration & 1) == 0) imageStore(workB, pixel, result);
   else imageStore(workA, pixel, result);
+  keepLevel(pixel, size, pass.iteration + 1, result);
   // Where little is known, the next frame goes on with something that is a bit
   // smooth already. Always doing so would blur shadows more with every frame.
   if (pass.iteration == 0 && imageLoad(moments, pixel).z < 8.0) imageStore(history, pixel, result);

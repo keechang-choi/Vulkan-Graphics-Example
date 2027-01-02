@@ -65,6 +65,7 @@ layout(std140, set = 0, binding = 2) uniform FrameUbo {
   vec4 previousCamera;
   vec4 jitter;          // where in the pixel, the same for all pixels
   uvec4 realtime;       // on, number of the frame, picture to show, 1: there is a frame before
+  uvec4 learned;        // cache of light, learned filter, lessons for each of them
 } frame;
 
 const uint kCastRays = 0;

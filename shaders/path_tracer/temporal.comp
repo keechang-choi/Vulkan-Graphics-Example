@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "scene.glsl"
 #include "realtime.glsl"
+#include "levels.glsl"
 
 // Step 1 of 3: average over time. Looks for the same point in the frame before
 // and adds the new sample to what is known there.
@@ -77,4 +78,5 @@ void main() {
   imageStore(moments, pixel, vec4(m, count, 0.0));
   imageStore(history, pixel, vec4(light, variance));
   imageStore(workA, pixel, vec4(light, variance));
+  keepLevel(pixel, size, 0, vec4(light, variance));
 }

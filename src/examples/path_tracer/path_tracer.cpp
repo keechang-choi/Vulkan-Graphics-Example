@@ -16,10 +16,12 @@
 namespace vge {
 namespace {
 
-const char* const kStepNames[] = {"1 ray casting",       "2 light and shadow",
-                                  "3 mirrors and glass", "4 path tracing",
-                                  "5 less noise",        "6 materials and sky",
-                                  "7 offline renderer",  "8 real time"};
+const char* const kStepNames[] = {
+    "1 ray casting",      "2 light and shadow", "3 mirrors and glass",
+    "4 path tracing",     "5 less noise",       "6 materials and sky",
+    "7 offline renderer", "8 real time",        "9 networks"};
+// The average of the cache starts when it has learned for this many frames.
+constexpr int kFirstLessons = 200;
 constexpr uint32_t kTextures = 16;  // as in closest.rchit
 constexpr int kEnergySize = 32;     // as in bsdf.glsl
 
@@ -51,11 +53,16 @@ StepSettings settingsOf(Step step) {
     s.aperture = 0.035f;
     s.targetSamples = 1024;
   }
-  if (step == Step::kRealtime) {
+  if (step >= Step::kRealtime) {
     s.scene = "models";
     s.realtime = s.energy = s.clearShadows = true;
     s.bounces = 4;
     s.maxBrightness = 20;
+  }
+  if (step == Step::kNetworks) {
+    s.cache = s.learnedFilter = true;
+    // Only glass and mirrors need so many, the others ask the cache.
+    s.bounces = 12;
   }
   return s;
 }
@@ -103,8 +110,15 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "Step 8: temporal antialiasing");
   app.add_option("--show", opts.show,
                  "Step 8: 0 result, 1 input, 2 after time, 3 after neighbors, "
-                 "4 length of history, 5 variance, 6 normal, 7 color, 8 light")
-      ->check(CLI::Range(0, 8));
+                 "4 length of history, 5 variance, 6 normal, 7 color, 8 light, "
+                 "step 9: 9 chosen width of the filter, 10 only the cache")
+      ->check(CLI::Range(0, 10));
+  app.add_option("--cache", opts.cache,
+                 "Step 9: paths end early, a network knows the rest");
+  app.add_option("--learned-filter", opts.learnedFilter,
+                 "Step 9: a network chooses how far to average");
+  app.add_flag("--check-gradients", opts.checkGradients,
+               "Step 9: compare derivatives with differences at the end");
   app.add_option("--split", opts.split,
                  "Step 8: left part of the window is real time, the rest is "
                  "the average of all samples")
@@ -165,6 +179,8 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
   s.history = opts.history.value_or(s.history);
   s.iterations = opts.iterations.value_or(s.iterations);
   s.smoothEdges = opts.smoothEdges.value_or(s.smoothEdges);
+  s.cache = opts.cache.value_or(s.cache);
+  s.learnedFilter = opts.learnedFilter.value_or(s.learnedFilter);
   // Without a window, run until the picture is finished.
   if (headless && opts.targetSamples && *opts.targetSamples > 0 && !maxFrames)
     maxFrames = (*opts.targetSamples - 1) / opts.samplesPerFrame + 1;
@@ -203,6 +219,28 @@ void VgeExample::getEnabledFeatures() {
   pipelineFeatures.rayTracingPipeline = true;
   features12.pNext = &structureFeatures;
   structureFeatures.pNext = &pipelineFeatures;
+  // Step 9 adds up derivatives in many threads.
+  networksPossible =
+      Networks::hasShaders(getShadersPath() + "/slang/path_tracer/") &&
+      vgeu::isDeviceExtensionSupported(
+          supportedDeviceExtensions,
+          VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) &&
+      physicalDevice
+          .getFeatures2<vk::PhysicalDeviceFeatures2,
+                        vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>()
+          .get<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>()
+          .shaderBufferFloat32AtomicAdd;
+  if (networksPossible) {
+    enabledDeviceExtensions.push_back(
+        VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+    atomicFloat.shaderBufferFloat32AtomicAdd = true;
+    pipelineFeatures.pNext = &atomicFloat;
+  } else if (opts.settings.cache || opts.settings.learnedFilter) {
+    std::cout << "No networks: they need slangc at build time and a GPU with "
+                 "VK_EXT_shader_atomic_float"
+              << std::endl;
+    opts.settings.cache = opts.settings.learnedFilter = false;
+  }
   deviceCreatepNextChain = &features12;
 }
 
@@ -344,7 +382,10 @@ void VgeExample::createDescriptors() {
           {Type::eStorageBuffer, rays},                   // table of the sky
           {Type::eStorageBuffer, rays},                   // lights
           {Type::eStorageBuffer, rays | Stage::eVertex},  // paths
-          {Type::eStorageBuffer, rays}},                  // energy
+          {Type::eStorageBuffer, rays},                   // energy
+          {Type::eStorageBuffer, rays},                   // asks
+          {Type::eStorageBuffer, rays},                   // lessons
+          {Type::eStorageBuffer, Stage::eCompute}},       // levels
       MAX_CONCURRENT_FRAMES);
   const vk::DescriptorImageInfo sky = environment->image->descriptorImageInfo(
       *environment->sampler, vk::ImageLayout::eShaderReadOnlyOptimal);
@@ -376,7 +417,37 @@ void VgeExample::createDescriptors() {
   realtime = std::make_unique<Realtime>(
       device, globalAllocator->getAllocator(), pipelineCache,
       getShadersPath() + "/path_tracer/", descriptors->layout());
+  networks = std::make_unique<Networks>(
+      device, globalAllocator->getAllocator(), queue, commandPool,
+      pipelineCache, getShadersPath() + "/slang/path_tracer/",
+      realtime->layout(), networksPossible);
   windowResized();
+}
+
+bool VgeExample::usesNetworks() const {
+  const StepSettings& s = opts.settings;
+  return s.realtime && (s.cache || s.learnedFilter);
+}
+
+Networks::Settings VgeExample::networkSettings() const {
+  Networks::Settings n;
+  n.cache = opts.settings.cache;
+  n.filter = opts.settings.learnedFilter;
+  n.moving = glm::vec3(previousCamera) != glm::vec3(lastCamera);
+  n.limit = static_cast<float>(opts.settings.maxBrightness);
+  return n;
+}
+
+// Their buffers are large, so they only exist while something uses them.
+void VgeExample::resizeNetworks() {
+  networksReady = usesNetworks();
+  networks->resize(
+      swapChainData->swapChainExtent, networksReady,
+      vk::DescriptorImageInfo(nullptr, *accumulated->getImageView(),
+                              vk::ImageLayout::eGeneral));
+  descriptors->writeAll(13, networks->asks().descriptorInfo());
+  descriptors->writeAll(14, networks->lessons().descriptorInfo());
+  descriptors->writeAll(15, networks->levels().descriptorInfo());
 }
 
 void VgeExample::createRayTracingPipeline() {
@@ -500,6 +571,7 @@ void VgeExample::windowResized() {
   displayDescriptors->writeAll(
       1, vk::DescriptorImageInfo(nullptr, *realtime->result().getImageView(),
                                  vk::ImageLayout::eGeneral));
+  resizeNetworks();
   hasHistory = false;
   samples = 0;
 }
@@ -585,7 +657,14 @@ void VgeExample::updateUniforms() {
   ubo.repair = glm::uvec4(s.energy, s.clearShadows, s.history, opts.blackSky);
   if (!scene->hasSky) ubo.environment.x = 0.f;
   if (scene->whiteSky) ubo.environment.x = 1.f;
-  if (s.realtime) ubo.lens.z = 0.f;  // everything is sharp
+  if (s.realtime) {
+    ubo.lens.z = 0.f;  // everything is sharp
+    ubo.learned = glm::uvec4(s.cache, s.learnedFilter,
+                             s.cache ? Networks::kCacheLessons : 0,
+                             Networks::kFilterLessons);
+  } else {
+    ubo.learned = glm::uvec4(0);
+  }
   ubo.frame = glm::uvec4(0, 0, opts.seed, scene->lights.size());
   ubo.mode = glm::uvec4(s.integrator, opts.view, s.strategy, s.bounces);
   ubo.flags =
@@ -597,6 +676,8 @@ void VgeExample::updateUniforms() {
     lastUbo = ubo;
     samples = 0;
   }
+  if (s.realtime && s.cache && networks->cacheSteps() < kFirstLessons)
+    samples = 0;
   if (samples == 0) renderSeconds = 0.f;
 
   samplesThisFrame = opts.samplesPerFrame;
@@ -620,6 +701,7 @@ void VgeExample::updateUniforms() {
     current.previousViewProjection = previousViewProjection;
     current.previousCamera = previousCamera;
     previousViewProjection = ubo.projection * ubo.view;
+    lastCamera = previousCamera;
     previousCamera = glm::vec4(camera.getPosition(), 1.f);
     realtime->nextFrame();
   }
@@ -642,6 +724,10 @@ void VgeExample::render() {
   device.resetFences(*waitFences[currentFrameIndex]);
   prepareFrame();
   readTimes();
+  if (usesNetworks() != networksReady) {
+    device.waitIdle();
+    resizeNetworks();
+  }
   if (opts.orbit != 0.f && !paused && drawnFrames > 1) {
     orbitAngle += opts.orbit * std::min(frameTimer, 0.1f);
     moveCamera();
@@ -742,36 +828,50 @@ void VgeExample::recordCommands() {
       vk::AccessFlagBits::eShaderWrite,
       vk::PipelineStageFlagBits::eRayTracingShaderKHR,
       vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
-  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
-                     firstQuery);
-  if (samplesThisFrame > 0) {
+  const auto stamp = [&](uint32_t i) {
+    cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
+                       firstQuery + i);
+  };
+  const auto traceRays = [&](uint32_t mode, uint32_t x, uint32_t y) {
     cmd.bindPipeline(vk::PipelineBindPoint::eRayTracingKHR, *rayPipeline);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eRayTracingKHR, *rayLayout, 0,
                            {(*descriptors)[currentFrameIndex], realtime->set()},
                            nullptr);
-    cmd.pushConstants<RayConstants>(
-        *rayLayout, vk::ShaderStageFlagBits::eRaygenKHR, 0, RayConstants{});
+    cmd.pushConstants<RayConstants>(*rayLayout,
+                                    vk::ShaderStageFlagBits::eRaygenKHR, 0,
+                                    RayConstants{glm::uvec2(0), mode, 0});
     // Like a dispatch: the ray generation shader runs once per pixel.
-    cmd.traceRaysKHR(raygenRegion, missRegion, hitRegion, {}, extent.width,
-                     extent.height, 1);
+    cmd.traceRaysKHR(raygenRegion, missRegion, hitRegion, {}, x, y, 1);
+  };
+  const Networks::Settings network = networkSettings();
+  stamp(0);
+  if (usesNetworks()) {
+    traceRays(2, ubo.learned.z + ubo.learned.w, 1);
+    networks->learnCache(cmd, realtime->set(), network);
   }
-  cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
-                     firstQuery + 1);
+  stamp(1);
+  if (samplesThisFrame > 0) traceRays(0, extent.width, extent.height);
+  stamp(2);
+  if (s.realtime && s.cache) networks->answer(cmd, realtime->set(), network);
+  stamp(3);
   if (s.realtime) {
     // Two of the pictures to look at come from the middle of the way.
-    const int iterations = opts.show == 2 ? 0 : s.iterations;
-    realtime->record(cmd, (*descriptors)[currentFrameIndex], iterations,
-                     s.smoothEdges && opts.show != 2 && opts.show != 3,
-                     *queryPool, firstQuery + 2);
+    const bool chooses = s.learnedFilter && opts.show != 2;
+    const int iterations = opts.show == 2 ? 0
+                           : chooses      ? Networks::kFilterPasses
+                                          : s.iterations;
+    realtime->record(
+        cmd, (*descriptors)[currentFrameIndex], iterations,
+        s.smoothEdges && opts.show != 2 && opts.show != 3, *queryPool,
+        firstQuery + 4,
+        chooses ? [&] { networks->chooseFilter(cmd, realtime->set(), network); }
+                : std::function<void()>());
     vgeu::memoryBarrier(cmd, vk::PipelineStageFlagBits::eComputeShader,
                         vk::AccessFlagBits::eShaderWrite,
                         vk::PipelineStageFlagBits::eFragmentShader,
                         vk::AccessFlagBits::eShaderRead);
   } else {
-    for (uint32_t i = 2; i < kTimestamps; i++) {
-      cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *queryPool,
-                         firstQuery + i);
-    }
+    for (uint32_t i = 4; i < kTimestamps; i++) stamp(i);
   }
   vgeu::memoryBarrier(cmd, vk::PipelineStageFlagBits::eRayTracingShaderKHR,
                       vk::AccessFlagBits::eShaderWrite,
@@ -868,10 +968,16 @@ void VgeExample::savePicture(const std::string& path, bool withLight) {
 void VgeExample::renderLoopEnding() {
   if (!opts.output.empty() && !restart) savePicture(opts.output);
   if (maxFrames) {
-    std::cout << "GPU: rays " << gpuTimes[0] << " ms, time " << gpuTimes[1]
-              << " ms, neighbors " << gpuTimes[2] << " ms, edges "
-              << gpuTimes[3] << " ms, camera at " << orbitAngle << " degrees"
+    std::cout << "GPU: lessons " << gpuTimes[0] << " ms, rays " << gpuTimes[1]
+              << " ms, answers " << gpuTimes[2] << " ms, time " << gpuTimes[3]
+              << " ms, neighbors " << gpuTimes[4] << " ms, edges "
+              << gpuTimes[5] << " ms, camera at " << orbitAngle << " degrees"
               << std::endl;
+  }
+  if (opts.checkGradients && usesNetworks()) {
+    device.waitIdle();
+    if (networks->checkGradients(realtime->set(), networkSettings()) > 0)
+      throw std::runtime_error("some derivatives are wrong");
   }
 }
 
@@ -945,13 +1051,22 @@ void VgeExample::onUpdateUIOverlay() {
   if (s.realtime &&
       ImGui::CollapsingHeader("real time", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Text("rays %.2f, time %.2f, neighbors %.2f, edges %.2f ms",
-                gpuTimes[0], gpuTimes[1], gpuTimes[2], gpuTimes[3]);
+                gpuTimes[1], gpuTimes[3], gpuTimes[4], gpuTimes[5]);
+    if (networksPossible) {
+      if (usesNetworks()) {
+        ImGui::Text("lessons %.2f, answers of the cache %.2f ms", gpuTimes[0],
+                    gpuTimes[2]);
+      }
+      ImGui::Checkbox("cache of light", &s.cache);
+      ImGui::SameLine();
+      ImGui::Checkbox("learned filter", &s.learnedFilter);
+    }
     ImGui::SliderFloat("split", &opts.split, 0.f, 1.f);
     ImGui::TextUnformatted("right: average, starts again when you move");
     ImGui::Combo("picture", &opts.show,
                  "result\0input: one path per pixel\0after time\0after "
                  "neighbors\0length of history\0variance\0normal\0color\0"
-                 "light\0");
+                 "light\0width of the filter\0only the cache\0");
     ImGui::SliderInt("frames in average", &s.history, 0, 128);
     ImGui::SliderInt("passes over neighbors", &s.iterations, 0, 6);
     ImGui::Checkbox("smooth edges", &s.smoothEdges);

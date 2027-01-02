@@ -4,6 +4,7 @@
 
 // std
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -23,9 +24,11 @@ public:
   void nextFrame() { parity = 1 - parity; }
 
   // Writes a timestamp after each of the three steps, from firstQuery on.
+  // afterFilter: more to do with the results of its passes
   void record(const vk::raii::CommandBuffer& cmd, vk::DescriptorSet frameSet,
               uint32_t iterations, bool antialiasing, vk::QueryPool queries,
-              uint32_t firstQuery) const;
+              uint32_t firstQuery,
+              const std::function<void()>& afterFilter = nullptr) const;
 
   vk::DescriptorSetLayout layout() const { return descriptors.layout(); }
   vk::DescriptorSet set() const { return descriptors[parity]; }
