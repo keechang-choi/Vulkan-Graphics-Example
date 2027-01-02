@@ -1,21 +1,16 @@
 #include "cloud.hpp"
 
-#include "vgeu_gltf.hpp"
+#include "vgeu_models.hpp"
 #include "vgeu_random.hpp"
 
 // libs
 #include <glm/gtc/constants.hpp>
-#include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/type_ptr.hpp>
 
 // std
 #include <algorithm>
 #include <cmath>
-#include <cstring>
-#include <functional>
 #include <limits>
-#include <stdexcept>
 
 namespace vge {
 
@@ -31,127 +26,6 @@ struct SurfacePoint {
   glm::vec3 color;     // what it reflects
   glm::vec3 emission;  // what it adds
 };
-
-struct Mesh {
-  std::vector<glm::vec3> positions, normals;
-  std::vector<glm::vec2> uvs;
-  const tinygltf::Image* color = nullptr;
-  const tinygltf::Image* emission = nullptr;
-  glm::vec3 factor{1.f};
-};
-
-template <typename T>
-void read(const tinygltf::Model& model, int index, std::vector<T>& out) {
-  const auto& accessor = model.accessors.at(index);
-  const auto& view = model.bufferViews.at(accessor.bufferView);
-  if (accessor.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT)
-    throw std::runtime_error("Only float vertices are supported.");
-  const unsigned char* data = model.buffers.at(view.buffer).data.data() +
-                              view.byteOffset + accessor.byteOffset;
-  const int stride = accessor.ByteStride(view);
-  for (size_t i = 0; i < accessor.count; i++) {
-    T value;
-    std::memcpy(&value, data + i * stride, sizeof(T));
-    out.push_back(value);
-  }
-}
-
-// All triangles, three vertices for each
-std::vector<Mesh> readMeshes(const tinygltf::Model& model) {
-  std::vector<Mesh> meshes;
-  const auto image = [&](int texture) -> const tinygltf::Image* {
-    return texture < 0 ? nullptr
-                       : &model.images.at(model.textures.at(texture).source);
-  };
-  const std::function<void(int, glm::mat4)> visit = [&](int index,
-                                                        glm::mat4 parent) {
-    const tinygltf::Node& node = model.nodes.at(index);
-    glm::mat4 local{1.f};
-    if (node.matrix.size() == 16) {
-      local = glm::mat4(glm::make_mat4(node.matrix.data()));
-    } else {
-      if (node.translation.size() == 3)
-        local = glm::translate(
-            local, glm::vec3(glm::make_vec3(node.translation.data())));
-      if (node.rotation.size() == 4)
-        local *=
-            glm::mat4_cast(glm::quat(glm::make_quat(node.rotation.data())));
-      if (node.scale.size() == 3)
-        local = glm::scale(local, glm::vec3(glm::make_vec3(node.scale.data())));
-    }
-    const glm::mat4 world = parent * local;
-    if (node.mesh >= 0) {
-      for (const auto& primitive : model.meshes.at(node.mesh).primitives) {
-        std::vector<glm::vec3> positions, normals;
-        std::vector<glm::vec2> uvs;
-        read(model, primitive.attributes.at("POSITION"), positions);
-        read(model, primitive.attributes.at("NORMAL"), normals);
-        read(model, primitive.attributes.at("TEXCOORD_0"), uvs);
-        std::vector<uint32_t> indices;
-        if (primitive.indices < 0) {
-          for (uint32_t i = 0; i < positions.size(); i++) indices.push_back(i);
-        } else {
-          const auto& accessor = model.accessors.at(primitive.indices);
-          const auto& view = model.bufferViews.at(accessor.bufferView);
-          const unsigned char* data =
-              model.buffers.at(view.buffer).data.data() + view.byteOffset +
-              accessor.byteOffset;
-          const bool small =
-              accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT;
-          for (size_t i = 0; i < accessor.count; i++) {
-            uint32_t value = 0;
-            std::memcpy(&value, data + i * (small ? 2 : 4), small ? 2 : 4);
-            indices.push_back(value);
-          }
-        }
-        Mesh mesh;
-        const glm::mat3 turn = glm::inverseTranspose(glm::mat3(world));
-        // A skin places the mesh, not its node. In the rest pose it is where
-        // the file has it.
-        const bool skinned = node.skin >= 0;
-        for (const uint32_t i : indices) {
-          mesh.positions.push_back(
-              skinned ? positions.at(i)
-                      : glm::vec3(world * glm::vec4(positions.at(i), 1.f)));
-          mesh.normals.push_back(
-              glm::normalize(skinned ? normals.at(i) : turn * normals.at(i)));
-          mesh.uvs.push_back(uvs.at(i));
-        }
-        if (primitive.material >= 0) {
-          const auto& material = model.materials.at(primitive.material);
-          const auto& pbr = material.pbrMetallicRoughness;
-          mesh.color = image(pbr.baseColorTexture.index);
-          mesh.emission = image(material.emissiveTexture.index);
-          mesh.factor = glm::vec3(glm::make_vec3(pbr.baseColorFactor.data()));
-        }
-        meshes.push_back(std::move(mesh));
-      }
-    }
-    for (const int child : node.children) visit(child, world);
-  };
-  for (const int root : model.scenes.at(std::max(model.defaultScene, 0)).nodes)
-    visit(root, glm::mat4{1.f});
-  return meshes;
-}
-
-glm::vec3 toLinear(glm::vec3 c) { return glm::pow(c, glm::vec3{2.2f}); }
-
-// The average over a small square, or fine textures become noise
-glm::vec3 sample(const tinygltf::Image* image, glm::vec2 uv) {
-  if (!image || image->bits != 8) return glm::vec3{1.f};
-  constexpr int kReach = 2;
-  const int w = image->width, h = image->height, n = image->component;
-  const int x = static_cast<int>(std::floor(uv.x * static_cast<float>(w)));
-  const int y = static_cast<int>(std::floor(uv.y * static_cast<float>(h)));
-  glm::vec3 sum{0.f};
-  for (int dy = -kReach; dy <= kReach; dy++)
-    for (int dx = -kReach; dx <= kReach; dx++) {
-      const int u = ((x + dx) % w + w) % w, v = ((y + dy) % h + h) % h;
-      const unsigned char* c = image->image.data() + (v * w + u) * n;
-      sum += toLinear(glm::vec3(c[0], c[1], c[2]) / 255.f);
-    }
-  return sum / static_cast<float>((2 * kReach + 1) * (2 * kReach + 1));
-}
 
 const glm::vec3 kSun = glm::normalize(glm::vec3{-0.5f, 0.8f, -0.55f});
 
@@ -220,14 +94,10 @@ public:
   // height: of the model. angle: around the axis up, in degrees
   void addModel(const std::string& path, float height, glm::vec3 position,
                 float angle, const glm::mat3& upright = glm::mat3{1.f}) {
-    tinygltf::TinyGLTF loader;
-    tinygltf::Model model;
-    std::string error, warning;
-    if (!loader.LoadASCIIFromFile(&model, &error, &warning, path))
-      throw std::runtime_error("Cannot read " + path + ": " + error);
-    std::vector<Mesh> meshes = readMeshes(model);
+    vgeu::SurfaceModel model(path);
+    auto& meshes = model.meshes;
     glm::vec3 low{std::numeric_limits<float>::max()}, high{-low};
-    for (Mesh& mesh : meshes)
+    for (vgeu::SurfaceMesh& mesh : meshes)
       for (glm::vec3& p : mesh.positions) {
         p = upright * p;
         low = glm::min(low, p);
@@ -238,7 +108,7 @@ public:
                          0.5f * (low.z + high.z)};
     const glm::mat3 turn = glm::mat3(glm::rotate(
         glm::mat4{1.f}, glm::radians(angle), glm::vec3{0.f, 1.f, 0.f}));
-    for (Mesh& mesh : meshes) {
+    for (vgeu::SurfaceMesh& mesh : meshes) {
       for (glm::vec3& p : mesh.positions)
         p = turn * ((p - feet) * scale) + position;
       for (glm::vec3& n : mesh.normals) n = turn * (upright * n);
@@ -259,7 +129,7 @@ public:
 
 private:
   // Points spread evenly, however large the triangles are
-  void scatter(const Mesh& mesh) {
+  void scatter(const vgeu::SurfaceMesh& mesh) {
     float rest = 0.f;
     for (size_t t = 0; t + 2 < mesh.positions.size(); t += 3) {
       const glm::vec3 &a = mesh.positions[t], &b = mesh.positions[t + 1],
@@ -277,10 +147,10 @@ private:
             w * mesh.uvs[t] + u * mesh.uvs[t + 1] + v * mesh.uvs[t + 2];
         const glm::vec3 normal = w * mesh.normals[t] + u * mesh.normals[t + 1] +
                                  v * mesh.normals[t + 2];
-        points.push_back(
-            {w * a + u * b + v * c, glm::normalize(normal),
-             mesh.factor * sample(mesh.color, uv),
-             mesh.emission ? sample(mesh.emission, uv) : glm::vec3{0.f}});
+        points.push_back({w * a + u * b + v * c, glm::normalize(normal),
+                          mesh.factor * vgeu::averageColor(mesh.color, uv),
+                          mesh.emission ? vgeu::averageColor(mesh.emission, uv)
+                                        : glm::vec3{0.f}});
       }
     }
   }

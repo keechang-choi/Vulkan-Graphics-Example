@@ -50,8 +50,9 @@ const glm::vec3 kGold{1.f, 0.77f, 0.34f};
 }  // namespace
 
 const std::vector<std::string>& Scene::names() {
-  static const std::vector<std::string> names{
-      "cornell", "spheres", "models", "lights", "glass", "furnace", "table"};
+  static const std::vector<std::string> names{"cornell", "spheres", "models",
+                                              "lights",  "glass",   "furnace",
+                                              "table",   "room"};
   return names;
 }
 
@@ -72,6 +73,8 @@ Scene::Scene(const vk::raii::PhysicalDevice& physicalDevice,
     createModels(false);
   else if (name == "table")
     createModels(true);
+  else if (name == "room")
+    createRoom();
   else if (name == "lights")
     createLightTest();
   else if (name == "glass")
@@ -156,6 +159,34 @@ void Scene::createModels(bool onTable) {
   const uint32_t sphere = addSphere();
   addObject(sphere, metal(kGold, 0.15f), place({1.75f, 0.5f, 0.6f}, 0.5f));
   addObject(sphere, glass(1.5f), place({-0.65f, 0.3f, -1.1f}, 0.3f));
+}
+
+// Our models in a closed room: most of their light comes from the walls.
+void Scene::createRoom() {
+  camera = {{0.f, 1.25f, -5.4f}, {0.f, 0.95f, 0.f}, 34.f, 5.2f};
+  const SceneMaterial white = matte({0.73f, 0.72f, 0.7f});
+  const glm::vec3 x{3.6f, 0.f, 0.f}, y{0.f, 2.4f, 0.f}, z{0.f, 0.f, 3.f};
+  const glm::vec3 corner{-1.8f, 0.f, -1.5f};
+  const auto wall = [&](glm::vec3 from, glm::vec3 edge1, glm::vec3 edge2,
+                        const SceneMaterial& material) {
+    addObject(addQuad(from, edge1, edge2), material, glm::mat4{1.f}, true);
+  };
+  wall(corner, z, x, matte({0.55f, 0.42f, 0.3f}));     // floor
+  wall(corner + y, x, z, white);                       // ceiling
+  wall(corner + z, y, x, white);                       // back
+  wall(corner, y, z, matte({0.7f, 0.12f, 0.08f}));     // left
+  wall(corner + x, z, y, matte({0.1f, 0.35f, 0.6f}));  // right
+  addLight({-0.4f, 2.38f, -0.4f}, {0.8f, 0.f, 0.f}, {0.f, 0.f, 0.8f},
+           glm::vec3{15.f, 12.5f, 9.5f});
+  SceneMaterial shining;
+  shining.emission = glm::vec4(3.f, 3.f, 3.f, 1.5f);
+  const glm::mat3 upright{{0.f, 0.f, -1.f}, {1.f, 0.f, 0.f}, {0.f, -1.f, 0.f}};
+  addModel("/models/DamagedHelmet/glTF/DamagedHelmet.gltf", 1.35f,
+           {0.15f, 0.f, 0.45f}, 195.f, shining, upright);
+  addModel("/models/fox-normal/fox-normal.gltf", 1.05f, {-1.05f, 0.f, -0.1f},
+           140.f, plastic(glm::vec3{1.f}, 0.8f));
+  addModel("/models/apple/food_apple_01_4k.gltf", 0.5f, {1.05f, 0.f, -0.5f},
+           30.f, plastic(glm::vec3{1.f}, 0.25f));
 }
 
 // Glass from smooth to rough, in a room with one lamp

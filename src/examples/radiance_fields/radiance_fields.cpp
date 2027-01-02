@@ -67,6 +67,11 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--empty-black", opts.emptyBlack,
                  "Step 3: black pixels of the photos show nothing")
       ->capture_default_str();
+  app.add_option("--structure", opts.structure,
+                 "Step 3: part of the loss that compares windows (SSIM) "
+                 "instead of pixels, 0.2 in the paper")
+      ->check(CLI::Range(0.f, 1.f))
+      ->capture_default_str();
   app.add_option("--gaussians", opts.gaussians, "How many, for step 3")
       ->check(CLI::Range(1000, 400000))
       ->capture_default_str();
@@ -192,6 +197,7 @@ void VgeExample::createField() {
   settings.rays = opts.rays;
   settings.fogCost = opts.fogCost;
   settings.emptyBlack = opts.emptyBlack;
+  settings.structure = opts.structure;
   settings.gaussians = opts.gaussians;
   settings.seed = opts.seed;
   const FieldContext context{device,

@@ -1,5 +1,6 @@
 #include "inverse_rendering.hpp"
 
+#include "hidden.hpp"
 #include "vgeu_random.hpp"
 #include "vgeu_utils.hpp"
 
@@ -74,6 +75,11 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "docs/20_inverse_rendering.md")
       ->check(CLI::Range(1, 3))
       ->capture_default_str();
+  app.add_option("--object", opts.object,
+                 "What the photos of steps 2 and 3 show. ring: a ball with a "
+                 "ring, which is a formula")
+      ->check(CLI::IsMember({"helmet", "fox", "apple", "ring"}))
+      ->capture_default_str();
   app.add_option("--steps", opts.steps, "Where the training ends")
       ->check(CLI::Range(1, 1000000));
   app.add_option("--iterations", opts.iterations, "Training steps for a frame")
@@ -113,6 +119,12 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--seed", opts.seed, "Of the random numbers");
   app.add_flag("--paused", opts.paused, "Starts without training");
   app.add_option("--exposure", opts.exposure, "Of what is shown");
+  app.add_flag("--compare", opts.compare,
+               "Shows everything next to the right answer");
+  app.add_option("--light-angle", opts.lightAngle,
+                 "Turns the light that no photo had, degrees");
+  app.add_option("--light-speed", opts.lightSpeed,
+                 "The same all the time, degrees for a second");
   app.add_flag("--check-gradients", opts.checkGradients,
                "Compares the derivatives with small changes");
 }
@@ -130,7 +142,7 @@ void VgeExample::setOptions(const std::optional<Options>& options) {
 void VgeExample::initVulkan() {
   if (shaderLanguage != "slang")
     throw std::runtime_error("The shaders of this example are only in Slang.");
-  camera.setViewTarget(glm::vec3(1.3f, -1.5f, -2.3f), glm::vec3(0.f));
+  camera.setViewTarget(glm::vec3(1.3f, -1.1f, -2.5f), glm::vec3(0.f));
   viewerTransform.translation = camera.getPosition();
   viewerTransform.rotation = camera.getRotationYXZ();
   VgeBase::initVulkan();
@@ -338,7 +350,7 @@ void VgeExample::createInverse() {
 
   table = std::make_unique<vgeu::DescriptorTable>(
       device,
-      std::vector<vgeu::Binding>(10, {vk::DescriptorType::eStorageBuffer,
+      std::vector<vgeu::Binding>(11, {vk::DescriptorType::eStorageBuffer,
                                       vk::ShaderStageFlagBits::eCompute}),
       MAX_CONCURRENT_FRAMES);
   const std::array<vgeu::VgeuBuffer*, 8> buffers{
@@ -346,6 +358,14 @@ void VgeExample::createInverse() {
       field.get(),      fieldGradients.get(), photoPixels.get(), results.get()};
   for (uint32_t i = 0; i < buffers.size(); i++)
     table->writeAll(i, buffers[i]->descriptorInfo());
+  const std::vector<uint32_t> grid =
+      opts.object == "ring" ? std::vector<uint32_t>(3)
+                            : createHiddenObject(opts.object, getAssetsPath());
+  hidden = vgeu::createDeviceBuffer(
+      device, globalAllocator->getAllocator(), queue, commandPool, grid.data(),
+      grid.size() * sizeof(uint32_t),
+      Usage::eStorageBuffer | Usage::eTransferDst);
+  table->writeAll(10, hidden->descriptorInfo());
   // Until the window has its own size, see windowResized()
   table->writeAll(8, results->descriptorInfo());
   for (uint32_t frame = 0; frame < MAX_CONCURRENT_FRAMES; frame++) {
@@ -424,6 +444,7 @@ InverseConstants VgeExample::inverseConstants() const {
   values.width = static_cast<int>(extent.width);
   values.height = static_cast<int>(extent.height);
   values.changed = -1;
+  values.object = opts.object == "ring" ? 0 : 1;
   // Large steps first, a tenth of them at the end
   values.rate = opts.rate * std::pow(0.1f, progress);
   values.eikonal = opts.eikonal;
@@ -556,6 +577,8 @@ void VgeExample::recordCommands() {
     step++;
   }
   trained[currentFrameIndex] = learning;
+  opts.lightAngle =
+      std::remainder(opts.lightAngle + opts.lightSpeed * frameTimer, 360.f);
   timer->mark(cmd);
   const vk::Extent2D extent = swapChainData->swapChainExtent;
   drawn[currentFrameIndex] =
@@ -566,7 +589,10 @@ void VgeExample::recordCommands() {
       dispatch(cmd, edge.draw, *edgeTable, edgeLayout, edgeConstants(way),
                kEdgeSize / 8, kEdgeSize / 8);
   } else if (drawn[currentFrameIndex]) {
-    dispatch(cmd, inverse.view, *table, layout, inverseConstants(),
+    InverseConstants values = inverseConstants();
+    values.compare = opts.compare ? 1 : 0;
+    values.newTurn = glm::radians(opts.lightAngle);
+    dispatch(cmd, inverse.view, *table, layout, values,
              static_cast<int>(extent.width + 7) / 8,
              static_cast<int>(extent.height + 7) / 8);
   }
@@ -830,7 +856,9 @@ bool VgeExample::compareDerivatives(const char* name, int first, int range,
                          sums.begin());
     const double mine = derived[static_cast<size_t>(first + i)];
     double best = 1e30;
-    for (const float epsilon : {1e-2f, 1e-3f, 1e-4f}) {
+    // The small ones are for rays that only touch the surface: a larger
+    // change lets them miss it.
+    for (const float epsilon : {1e-2f, 1e-3f, 1e-4f, 1e-5f}) {
       const std::vector<float> high = losses(first + i, epsilon);
       const std::vector<float> low = losses(first + i, -epsilon);
       double numeric = 0.0;
@@ -910,9 +938,11 @@ void VgeExample::renderLoopEnding() {
 void VgeExample::onUpdateUIOverlay() {
   const ImGuiIO& io = ImGui::GetIO();
   const ImVec2 cell(io.DisplaySize.x / 3.f, io.DisplaySize.y / 2.f);
+  // At the bottom of each picture: the panel hides the top of the first one.
   const auto label = [&](int place, const char* text) {
     const ImVec2 at(cell.x * static_cast<float>(place % 3) + 10.f,
-                    cell.y * static_cast<float>(place / 3) + 8.f);
+                    cell.y * static_cast<float>(place / 3 + 1) -
+                        ImGui::GetTextLineHeight() - 8.f);
     ImDrawList* list = ImGui::GetBackgroundDrawList();
     list->AddText(ImVec2(at.x + 1.f, at.y + 1.f), IM_COL32(0, 0, 0, 255), text);
     list->AddText(at, IM_COL32(255, 255, 255, 255), text);
@@ -920,8 +950,15 @@ void VgeExample::onUpdateUIOverlay() {
   if (opts.step == 1) {
     label(0, "target");
     for (int way = 0; way < kWays; way++) label(way + 1, kWayNames[way]);
+  } else if (!opts.compare) {
+    label(0, "given: photos");
+    label(1, "found: seen from a new place");
+    label(2, "use: under another light");
+    label(3, "found: color of the surface");
+    label(4, opts.step == 3 ? "found: shape" : "found: roughness, metalness");
+    label(5, "found: light, all directions");
   } else {
-    label(0, "photo");
+    label(0, "right");
     label(1, "found");
     label(2, "color: right | found");
     label(3, opts.step == 3 ? "normal: right | found"
@@ -939,6 +976,11 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::SliderFloat("width of the soft edge", &opts.soft, 0.1f, 10.f);
     return;
   }
+  ImGui::Checkbox("next to the right answer", &opts.compare);
+  ImGui::SliderFloat("turn the new light", &opts.lightAngle, -180.f, 180.f,
+                     "%.0f degrees");
+  ImGui::SliderFloat("by itself", &opts.lightSpeed, 0.f, 120.f,
+                     "%.0f degrees/s");
   if (ImGui::Button("measure")) found = measure();
   if (found.psnr > 0.f) {
     ImGui::Text("new places %.1f dB, new light %.1f dB", found.psnr,

@@ -19,8 +19,9 @@ struct Options {
   int iterations = 0;  // steps for every frame, 0: chosen by the step
   int rays = 8192;     // for each training step
   float rate = 1.f;
-  int photos = 24;  // for the training
-  int size = 256;   // of a photo
+  int photos = 24;               // for the training
+  int size = 256;                // of a photo
+  std::string object = "apple";  // that the photos show
   bool knownLight = false;
   float noise = 0.f;
   float soft = 1.f;  // pixels, width of the edge in step 1
@@ -30,6 +31,9 @@ struct Options {
   int seed = 1;
   bool paused = false;
   float exposure = 1.f;
+  bool compare = false;    // everything next to the right answer
+  float lightAngle = 0.f;  // of the light that no photo had, degrees
+  float lightSpeed = 0.f;  // degrees for a second
   bool checkGradients = false;
 };
 
@@ -50,6 +54,9 @@ struct InverseConstants {
   float levels;
   int onlyOutline;
   float flattest;
+  int compare;
+  float newTurn;
+  int object;
 };
 struct ShowConstants {
   glm::ivec2 size;
@@ -141,7 +148,7 @@ private:
   // Steps 2 and 3
   int count = 0;  // of the numbers that are learned
   Buffer parameters, gradients, moments, rates, field, fieldGradients;
-  Buffer photoPixels, results, image;
+  Buffer photoPixels, results, image, hidden;
   std::vector<Buffer> cameras;  // by frame, the viewer is the last one
   std::vector<ViewCamera> photoCameras;
   std::unique_ptr<vgeu::DescriptorTable> table;

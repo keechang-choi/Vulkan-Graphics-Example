@@ -18,6 +18,8 @@ struct Camera {
   float4 lens;     // tan of half the angle of view, x and y
 };
 [[vk::binding(9)]] StructuredBuffer<Camera> cameras;
+// A model as a grid, see hidden.cpp: distance, color and roughness, metalness
+[[vk::binding(10)]] StructuredBuffer<uint> hiddenGrid;
 
 struct Pass {
   int count;  // of the parameters
@@ -40,6 +42,9 @@ struct Pass {
   float levels;  // of the shape that are learned, the coarse ones first
   int onlyOutline;  // 1: the shape does not learn from colors yet
   float flattest;  // slope of the distance along a ray that is still used
+  int compare;     // the window: 1: everything next to the right answer
+  float newTurn;   // of the new light, radians
+  int object;      // that is hidden. 0: a ball with a ring, 1: in the grid
 };
 [[vk::push_constant]] Pass pass;
 
@@ -120,12 +125,51 @@ float2 hiddenParts(float3 p) {  // distance to a ball and to a ring around it
   float ring = length(float2(length(q.xz) - 0.62, q.y)) - 0.17;
   return float2(ball, ring);
 }
+static const int kHiddenSide = 192;
+static const float kHiddenCell = 2.0 * kHalf / float(kHiddenSide - 1);
+// The eight corners around a place, and their weights
+int hiddenCorner(float3 p, int k, out float weight) {
+  float3 at = clamp((p / kHalf * 0.5 + 0.5) * float(kHiddenSide - 1), 0.0,
+                    float(kHiddenSide - 1) - 0.001);
+  int3 low = clamp(int3(at), 0, kHiddenSide - 2), o = int3(k & 1, (k >> 1) & 1, k >> 2);
+  float3 w = select(o == 1, at - float3(low), 1.0 - at + float3(low));
+  weight = w.x * w.y * w.z;
+  int3 q = low + o;
+  return 3 * ((q.z * kHiddenSide + q.y) * kHiddenSide + q.x);
+}
+float gridShape(float3 p) {
+  float sum = 0.0, weight;
+  for (int k = 0; k < 8; k++) {
+    int i = hiddenCorner(p, k, weight);
+    sum += weight * asfloat(hiddenGrid[i]);
+  }
+  return sum;
+}
+Surface gridSurface(float3 p) {
+  float4 sum = float4(0.0);
+  float metalness = 0.0, weight;
+  for (int k = 0; k < 8; k++) {
+    int i = hiddenCorner(p, k, weight);
+    uint c = hiddenGrid[i + 1];
+    sum += weight * float4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u),
+                           float(c >> 24)) / 255.0;
+    metalness += weight * float(hiddenGrid[i + 2]) / 255.0;
+  }
+  Surface s;
+  s.color = sum.rgb * sum.rgb;
+  s.roughness = sum.a;
+  s.metalness = metalness;
+  return s;
+}
+
 float hiddenShape(float3 p) {
+  if (pass.object == 1) return gridShape(p);
   float2 d = hiddenParts(p);
   float h = max(0.08 - abs(d.x - d.y), 0.0) / 0.08;
   return min(d.x, d.y) - 0.02 * h * h;  // round where they meet
 }
 Surface hiddenSurface(float3 p) {
+  if (pass.object == 1) return gridSurface(p);
   float2 d = hiddenParts(p);
   float ring = smoothstep(-0.02, 0.02, d.x - d.y);
   float bands = smoothstep(-0.15, 0.15, sin(9.0 * p.x + 3.0 * p.y));
@@ -180,6 +224,11 @@ Lobe light(no_diff int i, no_diff LightKind kind) {
   Lobe lobe;
   no_diff float4 a = kind == LightKind::kHidden ? kHiddenLights[min(i, 5)] : kNewLights[min(i, 2)];
   lobe.axis = no_diff normalize(a.xyz);
+  if (kind == LightKind::kNew) {
+    no_diff float s = sin(pass.newTurn), c = cos(pass.newTurn);
+    lobe.axis = no_diff float3(c * lobe.axis.x + s * lobe.axis.z, lobe.axis.y,
+                               c * lobe.axis.z - s * lobe.axis.x);
+  }
   lobe.sharpness = a.w;
   lobe.color = kind == LightKind::kHidden ? kHiddenColors[min(i, 5)] : kNewColors[min(i, 2)];
   return lobe;
@@ -266,6 +315,22 @@ float learnedShape(float3 p) {
   return sum;
 }
 
+// How fast it grows in one direction, inside of the cell of the point. Two
+// points next to it would do, but where they are in two cells they mix two
+// slopes, and for a ray that touches the surface these differ a lot.
+float slopeAlong(float3 p, float3 direction) {
+  float3 at = clamp((p / kHalf * 0.5 + 0.5) * 64.0, 0.0, 63.999);
+  int3 low = clamp(int3(at), 0, 63);
+  float3 w = at - float3(low), sum = float3(0.0);
+  for (int k = 0; k < 8; k++) {
+    int3 o = int3(k & 1, (k >> 1) & 1, k >> 2);
+    float3 part = select(o == 1, w, 1.0 - w), sign = select(o == 1, float3(1.0), float3(-1.0));
+    sum += sign * float3(part.y * part.z, part.x * part.z, part.x * part.y) *
+           field[cornerOf(low + o)];
+  }
+  return dot(sum, direction) / kCell;
+}
+
 float shapeAt(float3 p, bool known) { return known ? hiddenShape(p) : learnedShape(p); }
 
 // Over two cells: the slope of a single one jumps to the next.
@@ -278,7 +343,7 @@ float3 learnedSlope(float3 p) {
          (2.0 * h);
 }
 float3 hiddenNormal(float3 p) {
-  float h = 0.002;
+  float h = pass.object == 1 ? 1.5 * kHiddenCell : 0.002;
   return normalize(float3(hiddenShape(p + float3(h, 0.0, 0.0)) - hiddenShape(p - float3(h, 0.0, 0.0)),
                           hiddenShape(p + float3(0.0, h, 0.0)) - hiddenShape(p - float3(0.0, h, 0.0)),
                           hiddenShape(p + float3(0.0, 0.0, h)) - hiddenShape(p - float3(0.0, 0.0, h))));
@@ -314,10 +379,17 @@ Hit trace(Ray ray, bool known) {
   float start = max(middle - half, 0.0);
   const int steps = 72;
   float size = (middle + half - start) / float(steps);
+  // The grid of a model is a distance already, and has parts that are thinner
+  // than such a step.
+  bool grid = known && pass.object == 1;
   float before = shapeAt(ray.origin + start * ray.direction, known), least = before;
   hit.lowest = start;
-  for (int i = 1; i <= steps; i++) {
-    float t = start + float(i) * size;
+  float last = start;
+  for (int i = 1; i <= (grid ? 320 : steps); i++) {
+    if (grid) size = max(0.8 * before, 0.5 * kHiddenCell);
+    float t = grid ? last + size : start + float(i) * size;
+    if (grid && t > middle + half) return hit;
+    last = t;
     float now = shapeAt(ray.origin + t * ray.direction, known);
     if (now < least) {
       least = now;
@@ -325,7 +397,7 @@ Hit trace(Ray ray, bool known) {
     }
     if (now < 0.0 && before >= 0.0) {
       float a = t - size, b = t, fa = before, fb = now;
-      for (int k = 0; k < 6; k++) {
+      for (int k = 0; k < 24; k++) {
         float m = k % 2 == 0 ? lerp(a, b, fa / (fa - fb)) : 0.5 * (a + b);
         float fm = shapeAt(ray.origin + m * ray.direction, known);
         if (fm >= 0.0) { a = m; fa = fm; } else { b = m; fb = fm; }
@@ -350,8 +422,7 @@ float3 meeting(no_diff Ray ray, no_diff float t) {
   float f = learnedShape(p);
   // The slope right here, not the one over two cells that the light sees. A ray
   // that only touches the surface would move the hit very far.
-  no_diff float3 little = 0.001 * ray.direction;
-  no_diff float slope = (learnedShape(p + little) - learnedShape(p - little)) / 0.002;
+  no_diff float slope = no_diff slopeAlong(p, ray.direction);
   no_diff float along = min(slope, -pass.flattest);
   return p - ray.direction * ((f - detach(f)) / along);
 }
@@ -614,6 +685,36 @@ void inverse_measure_comp(uint3 id: SV_DispatchThreadID) {
   results[at + 7] = float4(0.0);
 }
 
+// What goes in, what comes out, and what it is good for. Above: the photos, the
+// object from a new place, the same under a light that no photo had. Below, what
+// was found: color and shape (or roughness and metalness) of the surface, light
+float4 story(int place, float2 p) {
+  if (place == 0) {
+    int side = int(ceil(sqrt(float(pass.trainCount))));
+    float2 at = (0.5 * p + 0.5) * float(side);
+    int photo = int(at.y) * side + int(at.x);
+    if (photo >= pass.trainCount) return float4(float3(0.03), 0.0);
+    int2 pixel = int2(frac(at) * float(pass.size));
+    float4 c = photos[(photo * pass.size + pixel.y) * pass.size + pixel.x];
+    return float4(c.w > 0.5 ? c.rgb : float3(0.012), 1.0);
+  }
+  if (place == 5) {
+    float angle = p.x * kPi, height = p.y * 0.5 * kPi;
+    float3 d = float3(sin(angle) * cos(height), sin(height), cos(angle) * cos(height));
+    return float4(0.35 * skyOf(d, foundLight()), 1.0);
+  }
+  Look l = look(rayOf(cameras[pass.photoCount], p), false,
+                place == 2 ? LightKind::kNew : foundLight());
+  if (!l.found) return float4(place < 3 ? float3(0.012) : float3(0.09), place < 3 ? 1.0 : 0.0);
+  if (place < 3) return float4(l.color, 1.0);
+  if (place == 3) return float4(pow(l.surface.color, float3(1.0 / 2.2)), 0.0);
+  // As if it were of plaster, with a lamp at the camera
+  if (pass.shape == 1)
+    return float4(float3(0.15 + 0.75 * saturate(dot(l.normal, normalize(l.place * -1.0 +
+        rayOf(cameras[pass.photoCount], p).origin)))), 0.0);
+  return float4(l.surface.roughness, l.surface.metalness, 0.25, 0.0);
+}
+
 // 3 x 2 pictures. Above: right, found, color of the surface. Below: roughness
 // and metalness (or the normal), light, and both with a light that no photo
 // had. Where a picture has two halves, the left or upper one is right.
@@ -626,6 +727,10 @@ void inverse_view_comp(uint3 id: SV_DispatchThreadID) {
   float2 p = frac(at) * 2.0 - 1.0;
   int place = cell.y * 3 + cell.x;
   bool right = place == 0 || (place != 1 && p.x < 0.0);
+  if (pass.compare == 0) {
+    image[id.y * uint(pass.width) + id.x] = story(place, p);
+    return;
+  }
   float4 color = float4(0.0, 0.0, 0.0, 1.0);
   float2 pixel = 6.0 / float2(pass.width, pass.height);  // in p: a little line
   if (place == 4) {

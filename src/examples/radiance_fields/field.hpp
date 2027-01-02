@@ -32,6 +32,7 @@ struct FieldSettings {
   bool coarse = true;       // small photos first
   float fogCost = 0.003f;   // of steps 1 and 2: makes thin fog disappear
   bool emptyBlack = false;  // black pixels of the photos show nothing
+  float structure = 0.f;    // of step 3: part of the loss that is SSIM
   int rays = 1024;          // for each step of steps 1 and 2
   int gaussians = 60000;    // of step 3
   int seed = 1;

@@ -44,6 +44,7 @@ private:
     float epsilon, reach2, enough;
     int fixedOrder;  // for the check
     int emptyBlack;
+    float structure;
   };
 
   std::vector<float> initialNumbers() const;
@@ -58,6 +59,9 @@ private:
   void recordTiles(const vk::raii::CommandBuffer& cmd, uint32_t frame,
                    const vk::raii::Pipeline& pipeline,
                    const Constants& values) const;
+  // What the part of the loss needs that compares windows
+  void recordWindows(const vk::raii::CommandBuffer& cmd, uint32_t frame,
+                     const Constants& values) const;
   void recordUsed(const vk::raii::CommandBuffer& cmd, uint32_t frame) const;
   // Moves the invisible Gaussians to where the others are.
   void relocate();
@@ -70,7 +74,7 @@ private:
   int relocatedAt = 0;
   int uncertain = 0;  // frames until it is known how many pairs there are
   int lastLevel = -1;
-  Buffer parameters, gradients, moments, splats, tiles, used;
+  Buffer parameters, gradients, moments, splats, tiles, used, canvas;
   Buffer order;                             // by depth, for the check
   std::vector<Buffer> cameras, usedCopies;  // by frame
   std::unique_ptr<vgeu::GpuSort> sort;
@@ -79,7 +83,8 @@ private:
   struct {
     vk::raii::Pipeline clear = nullptr, project = nullptr, ranges = nullptr,
                        draw = nullptr, measure = nullptr, backward = nullptr,
-                       adam = nullptr, derive = nullptr;
+                       adam = nullptr, derive = nullptr, canvas = nullptr,
+                       windows = nullptr;
   } pipelines;
 };
 

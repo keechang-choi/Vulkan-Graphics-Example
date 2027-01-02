@@ -34,6 +34,9 @@ struct Splat : IDifferentiable {
 [[vk::binding(12)]] RWStructuredBuffer<float> errors;  // for each tile
 [[vk::binding(13)]] RWStructuredBuffer<uint> used;     // pairs, and the most so far
 [[vk::binding(14)]] StructuredBuffer<float> order;
+// Four for each pixel of the picture of a training step: its color, then the
+// derivatives of the loss for the three averages of its window, see Window
+[[vk::binding(15)]] RWStructuredBuffer<float4> canvas;
 
 struct Pass {
   int count;  // of Gaussians
@@ -60,6 +63,7 @@ struct Pass {
   float reach2, enough;
   int fixedOrder;  // for the check: the depth is the place in order
   int emptyBlack;  // black pixels of photos show nothing, see targetAt()
+  float structure;  // part of the loss that compares windows, not pixels
 };
 [[vk::push_constant]] Pass pass;
 
@@ -269,6 +273,122 @@ float3 targetAt(int2 pixel, out float3 back) {
   return back;
 }
 
+// ---------------------------------------------------------------------------
+// Structure. The mean difference of the pixels likes a blurred picture: it is a
+// little wrong everywhere and nowhere much. SSIM (Wang et al. 2004) compares the
+// mean, the contrast and the pattern of windows of 11 x 11 pixels.
+
+static const int kReach = 5;  // of a window
+
+float weightOf(int2 d) { return exp(-float(dot(d, d)) / 4.5); }  // 1.5 pixels wide
+
+// Averages over a window around a pixel. Everything is measured from the colors
+// in the middle of it: the variance is the same then, but as a difference of two
+// large numbers it would have no right digits where the picture is smooth.
+struct Window : IDifferentiable {
+  float3 mean;     // of the picture
+  float3 square;   // of its squares
+  float3 product;  // of picture times photo
+};
+
+struct Middle {
+  float3 color, photo;
+};
+
+// 1: the same, 0: nothing in common
+[Differentiable]
+float3 similarity(Window w, no_diff Middle m, no_diff float3 photoMean,
+                  no_diff float3 photoSquare) {
+  const float c1 = 0.01 * 0.01, c2 = 0.03 * 0.03;
+  float3 variance = w.square - w.mean * w.mean;
+  float3 shared = w.product - w.mean * photoMean;
+  no_diff float3 photoVariance = photoSquare - photoMean * photoMean;
+  float3 mean = w.mean + m.color;
+  no_diff float3 wanted = photoMean + m.photo;
+  return (2.0 * mean * wanted + c1) * (2.0 * shared + c2) /
+         ((mean * mean + wanted * wanted + c1) * (variance + photoVariance + c2));
+}
+
+[Differentiable]
+float unlike(Window w, no_diff Middle m, no_diff float3 photoMean,
+             no_diff float3 photoSquare) {
+  return dot(1.0 - similarity(w, m, photoMean, photoSquare), float3(1.0));
+}
+
+int canvasAt(int2 pixel) { return 4 * (pixel.y * pass.width + pixel.x); }
+bool onCanvas(int2 pixel) {
+  return all(pixel >= 0) && all(pixel < int2(pass.width, pass.height));
+}
+
+Window windowAt(int2 pixel, out Middle m, out float3 photoMean, out float3 photoSquare, out float sum) {
+  Window w = {float3(0.0), float3(0.0), float3(0.0)};
+  photoMean = photoSquare = float3(0.0);
+  sum = 0.0;
+  float3 back;
+  m.photo = targetAt(pixel, back);
+  m.color = canvas[canvasAt(pixel)].rgb;
+  for (int y = -kReach; y <= kReach; y++)
+    for (int x = -kReach; x <= kReach; x++) {
+      int2 q = pixel + int2(x, y);
+      if (!onCanvas(q)) continue;
+      float weight = weightOf(int2(x, y));
+      float3 photo = targetAt(q, back) - m.photo, c = canvas[canvasAt(q)].rgb - m.color;
+      w.mean += weight * c;
+      w.square += weight * c * c;
+      w.product += weight * c * photo;
+      photoMean += weight * photo;
+      photoSquare += weight * photo * photo;
+      sum += weight;
+    }
+  w.mean /= sum;
+  w.square /= sum;
+  w.product /= sum;
+  photoMean /= sum;
+  photoSquare /= sum;
+  return w;
+}
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void splat_canvas_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID) {
+  if (!onCanvas(int2(id.xy))) return;
+  float3 back, wanted = targetAt(int2(id.xy), back);
+  Pixel pixel = draw(tiles[group.y * uint(tileCount().x) + group.x], float2(id.xy) + 0.5);
+  canvas[canvasAt(int2(id.xy))] = float4(pixel.color + pixel.left * back, 1.0);
+}
+
+// Slang knows how the loss of a window changes with its averages.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void splat_windows_comp(uint3 id: SV_DispatchThreadID) {
+  if (!onCanvas(int2(id.xy))) return;
+  float3 photoMean, photoSquare;
+  float sum;
+  Middle m;
+  var w = diffPair(windowAt(int2(id.xy), m, photoMean, photoSquare, sum));
+  bwd_diff(unlike)(w, m, photoMean, photoSquare, 1.0);
+  int at = canvasAt(int2(id.xy));
+  // So that a pixel needs to know nothing of the middle
+  float3 toMean = w.d.mean - 2.0 * m.color * w.d.square - m.photo * w.d.product;
+  canvas[at + 1] = float4(toMean / sum, 0.0);
+  canvas[at + 2] = float4(w.d.square / sum, 0.0);
+  canvas[at + 3] = float4(w.d.product / sum, 0.0);
+}
+
+// And a pixel is part of 121 windows, which all want something of it.
+float3 wantedByWindows(int2 pixel, float3 photo) {
+  float3 c = canvas[canvasAt(pixel)].rgb, d = float3(0.0);
+  for (int y = -kReach; y <= kReach; y++)
+    for (int x = -kReach; x <= kReach; x++) {
+      int2 q = pixel + int2(x, y);
+      if (!onCanvas(q)) continue;
+      int at = canvasAt(q);
+      d += weightOf(int2(x, y)) *
+           (canvas[at + 1].rgb + 2.0 * c * canvas[at + 2].rgb + photo * canvas[at + 3].rgb);
+    }
+  return d;
+}
+
 groupshared float groupError[256];
 
 // The error of every tile: squares for the PSNR, or the loss for the check
@@ -283,6 +403,13 @@ void splat_measure_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID,
     if (pass.absolute == 1) {
       float3 back, wanted = targetAt(int2(id.xy), back);
       groupError[index] = dot(abs(pixel.color + pixel.left * back - wanted), float3(1.0));
+      if (pass.structure > 0.0) {
+        float3 photoMean, photoSquare;
+        float sum;
+        Middle m;
+        Window w = windowAt(int2(id.xy), m, photoMean, photoSquare, sum);
+        groupError[index] = lerp(groupError[index], unlike(w, m, photoMean, photoSquare), pass.structure);
+      }
     } else {
       float3 d = saturate(pixel.color) - photoAt(int2(id.xy));
       groupError[index] = dot(d, d);
@@ -298,7 +425,8 @@ void splat_measure_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID,
 // ---------------------------------------------------------------------------
 // Training
 
-// The loss is the sum of the absolute differences. Then the list once more from
+// The loss is the sum of the absolute differences, and a part of the structure
+// if wanted. Then the list once more from
 // the front: what is needed for the derivative is computed again, because a
 // place to keep it for every splat and pixel would need gigabytes.
 [shader("compute")]
@@ -313,6 +441,8 @@ void splat_backward_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID)
     Pixel pixel = draw(range, position);
     color = pixel.color + pixel.left * back;
     dColor = sign(color - wanted);
+    if (pass.structure > 0.0)
+      dColor = lerp(dColor, wantedByWindows(int2(id.xy), wanted), pass.structure);
   }
   float left = inside ? 1.0 : 0.0;
   float3 behind = color;  // what comes from this splat and those behind it

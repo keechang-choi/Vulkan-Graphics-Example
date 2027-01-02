@@ -81,6 +81,10 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
   tiles = create(kMostTiles * 8);
   used = create(8);
   order = create(static_cast<vk::DeviceSize>(gaussians) * 4);
+  canvas = create(settings.structure > 0.f
+                      ? 64 * static_cast<vk::DeviceSize>(context.photos.size) *
+                            static_cast<vk::DeviceSize>(context.photos.size)
+                      : 64);
   sort =
       std::make_unique<vgeu::GpuSort>(device, context.allocator, context.cache,
                                       context.glslShaders, kMostPairs);
@@ -91,7 +95,7 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
 
   table = std::make_unique<vgeu::DescriptorTable>(
       device,
-      std::vector<vgeu::Binding>(15, {vk::DescriptorType::eStorageBuffer,
+      std::vector<vgeu::Binding>(16, {vk::DescriptorType::eStorageBuffer,
                                       vk::ShaderStageFlagBits::eCompute}),
       context.framesInFlight);
   // Only for the driver, whose layout has a type that is not const
@@ -110,6 +114,7 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
   table->writeAll(10, info(*tiles));
   table->writeAll(13, info(*used));
   table->writeAll(14, info(*order));
+  table->writeAll(15, info(*canvas));
   const size_t cameraCount = context.photos.cameras.size();
   for (uint32_t i = 0; i < context.framesInFlight; i++) {
     cameras.push_back(vgeu::createMappedBuffer(
@@ -142,6 +147,8 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
   pipelines.backward = compute("backward");
   pipelines.adam = compute("adam");
   pipelines.derive = compute("derive");
+  pipelines.canvas = compute("canvas");
+  pipelines.windows = compute("windows");
 }
 
 // Gray, almost transparent balls anywhere: nothing about the scene is known.
@@ -190,6 +197,7 @@ SplatField::Constants SplatField::constants(int width, int height,
   // The colors that depend on the direction come later. Otherwise they explain
   // what is only a wrong shape.
   values.emptyBlack = settings.emptyBlack ? 1 : 0;
+  values.structure = settings.structure;
   values.degree = progress() < 0.1f ? 0 : progress() < 0.2f ? 1 : 2;
   // As in the paper, for a scene of this size: a hundredth at the end
   values.positionRate =
@@ -241,6 +249,13 @@ void SplatField::recordTiles(const vk::raii::CommandBuffer& cmd, uint32_t frame,
                              const Constants& values) const {
   dispatch(cmd, frame, pipeline, values, (values.width + kTile - 1) / kTile,
            (values.height + kTile - 1) / kTile);
+}
+
+void SplatField::recordWindows(const vk::raii::CommandBuffer& cmd,
+                               uint32_t frame, const Constants& values) const {
+  if (values.structure <= 0.f) return;
+  recordTiles(cmd, frame, pipelines.canvas, values);
+  recordTiles(cmd, frame, pipelines.windows, values);
 }
 
 // How many pairs of tile and Gaussian the last lists wanted
@@ -298,6 +313,7 @@ void SplatField::recordStep(const vk::raii::CommandBuffer& cmd,
   Constants values = constants(size, size, photo);
   values.level = level();
   recordLists(cmd, frame, values);
+  recordWindows(cmd, frame, values);
   recordTiles(cmd, frame, pipelines.backward, values);
   dispatch(cmd, frame, pipelines.adam, values,
            (gaussians + kGroup - 1) / kGroup);
@@ -480,6 +496,7 @@ bool SplatField::checkGradients() {
   values.fixedOrder = 1;
   submit([&](const vk::raii::CommandBuffer& cmd) {
     recordLists(cmd, 0, values);
+    recordWindows(cmd, 0, values);
     recordTiles(cmd, 0, pipelines.backward, values);
     dispatch(cmd, 0, pipelines.derive, values,
              (gaussians + kGroup - 1) / kGroup);
@@ -491,6 +508,7 @@ bool SplatField::checkGradients() {
     values.epsilon = epsilon;
     submit([&](const vk::raii::CommandBuffer& cmd) {
       recordLists(cmd, 0, values);
+      recordWindows(cmd, 0, values);
       recordTiles(cmd, 0, pipelines.measure, values);
       vgeu::memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderWrite,
                           Stage::eHost, Access::eHostRead);
@@ -532,7 +550,7 @@ bool SplatField::checkGradients() {
           static_cast<int>(std::upper_bound(sums.begin(), sums.end(),
                                             0.999 * random.uniform() * sum) -
                            sums.begin());
-      double best = 1e30;
+      double best = 1e30, closest = 1e30, rounding = 0.0;
       for (const float epsilon : {1e-2f, 3e-3f, 1e-3f}) {
         const auto high = lossOfTiles(i, epsilon);
         const auto low = lossOfTiles(i, -epsilon);
@@ -540,12 +558,20 @@ bool SplatField::checkGradients() {
         for (size_t t = 0; t < high.size(); t++)
           numeric += static_cast<double>(high[t]) - low[t];
         numeric /= 2.0 * epsilon;
+        closest = std::min(
+            closest, std::abs(numeric - derived[2 * static_cast<size_t>(i)]));
+        // The sum of a tile is exact to 24 bits, which hides small derivatives.
+        // This is as much as the largest change of the number lets through.
+        if (rounding == 0.0)
+          rounding = 6e-8 * *std::max_element(high.begin(), high.end()) *
+                     std::sqrt(static_cast<double>(high.size())) /
+                     (2.0 * epsilon);
         best = std::min(
             best, std::abs(numeric - derived[2 * static_cast<size_t>(i)]) /
                       std::max(std::abs(numeric), 1e-30));
       }
       differences.push_back(best);
-      if (best < 0.02) right++;
+      if (best < 0.02 || closest < rounding) right++;
     }
     std::sort(differences.begin(), differences.end());
     std::cout << "  " << kind.name << ": " << right << " of " << kChosen
