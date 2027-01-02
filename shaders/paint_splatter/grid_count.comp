@@ -4,7 +4,10 @@
 layout(local_size_x = 256) in;
 
 layout(std430, set = 0, binding = 0) buffer Particles { Particle p[]; };
+// All zero here: grid_scatter counts every cell back down.
 layout(std430, set = 0, binding = 2) buffer CellCount { uint cellCount[]; };
+// Particles per block of cells, for grid_scan (aliases deltaP, cleared before).
+layout(std430, set = 0, binding = 6) buffer BlockSum { uint blockSum[]; };
 // M6-C-2: live count (compacted) -> only [0, liveCount) are valid particles.
 layout(std430, set = 0, binding = 9) readonly buffer LiveCount {
   uint liveCount[];
@@ -15,4 +18,5 @@ void main() {
   if (i >= liveCount[0]) return;
   uint cell = cellIndex(cellCoord(p[i].predict.xyz));
   atomicAdd(cellCount[cell], 1u);
+  atomicAdd(blockSum[cell / kScanBlock], 1u);
 }

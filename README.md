@@ -230,3 +230,10 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - derivatives of moving edges in three ways, light as spherical Gaussians, shape as a grid of distances
 - compared with the hidden numbers, also for known light, noise and few photos
 - docs: [20_inverse_rendering.md](docs/20_inverse_rendering.md)
+
+### [sky](src/examples/sky)
+- the whole sky with several kinds of clouds that drift, merge, dissolve and form again; weather and time of day change without cuts
+- colors from scattering: air, ozone, droplets (Mie theory), ice crystals and rain, with halos, sundogs and rainbows
+- right click names the cloud or the light at that place, in Latin or English and in Korean; the view follows the sun, and the moon at night
+- lens clouds, streets, holes, fog in the valleys, lightning, and now and then an airplane with its trail
+- docs: [22_sky.md](docs/22_sky.md)

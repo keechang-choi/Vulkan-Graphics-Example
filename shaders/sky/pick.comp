@@ -1,0 +1,65 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define PICK
+#include "frame.glsl"
+#include "clouds.glsl"
+// What is there in one direction? How much each kind of cloud hides of what is
+// behind it, from the front to the back. The names are chosen on the CPU.
+layout(local_size_x = 1) in;
+layout(std430, set = 2, binding = 0) buffer Answer {
+  vec4 low;     // heaps, sheet, towers, rain
+  vec4 middle;  // heaps, sheet, lenses, virga
+  vec4 high;    // fibers, veil, ripples, what is left of the sky
+  vec4 more;    // distance and height of most of it (km), height of the heap,
+                //   number of the question
+} answer;
+
+void main() {
+  vec3 d = frame.pick.xyz;
+  vec4 low = vec4(0.0), middle = vec4(0.0), high = vec4(0.0), more = vec4(0.0);
+  float rest = 1.0, seen = 0.0, t = 0.0;
+  float ground = wayToGround(kEye, d.y);
+  float highTop = frame.high.x + frame.high.y + kHighSpread;
+  float end = min(ground > 0.0 ? ground : wayUpTo(kEye, d.y, highTop), 200.0);
+  for (int i = 0; i < 700 && t < end && rest > 0.01; i++) {
+    float dt = 0.04 + 0.006 * t;
+    t += dt;
+    float h = heightAt(kEye, d.y, t);
+    vec3 p = d * t;
+    vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0), map = vec4(0.0);
+    vec4 above = highAt(p.xz, h < frame.low.x ? frame.since.xy : h < frame.high.x ? frame.since.zw : frame.rough.xy);
+    float inside;
+    if (h < frame.low.x) {
+      a.w = frame.lowShape.w > 0.001 ? 0.35 * above.w : 0.0;
+    } else if (h < frame.low.y) {
+      map = lowAround(p, h);
+      isHeap = isSheet = 0.0;
+      lowDensity(p, h, map, 1.0, inside);
+      float tower = smoothstep(4.0, 7.0, map.y);
+      a.xyz = vec3(isHeap * (1.0 - tower), isSheet, isHeap * tower);
+    }
+    if (h > frame.mid.x && h < frame.mid.x + frame.mid.y + kMidSpread) {
+      midDensity(p, h, above, 1.0, inside);
+      b = vec4(isMidHeap, isMidSheet, isLens, isVirga);
+    }
+    if (h > frame.high.x) {
+      highDensity(p, h, above);
+      c.xyz = vec3(isFiber, isVeil, isRipple);
+    }
+    float all = dot(a, vec4(1.0)) + dot(b, vec4(1.0)) + dot(c, vec4(1.0));
+    if (all <= 0.0) continue;
+    float hidden = rest * (1.0 - exp(-all * dt));
+    low += hidden * a / all;
+    middle += hidden * b / all;
+    high += hidden * c / all;
+    more.xy += hidden * vec2(t, h);
+    more.z += hidden * (a.x + a.z) / all * map.y;
+    seen += hidden;
+    rest -= hidden;
+  }
+  high.w = rest;
+  answer.low = low;
+  answer.middle = middle;
+  answer.high = high;
+  answer.more = vec4(more.xy / max(seen, 1e-4), more.z / max(low.x + low.z, 1e-4), frame.pick.w);
+}

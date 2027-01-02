@@ -179,6 +179,27 @@ VgeuImage::VgeuImage(const vk::raii::Device& device, VmaAllocator allocator,
   assert(static_cast<VkImageView>(*imageView) != VK_NULL_HANDLE);
 }
 
+VgeuImage::VgeuImage(const vk::raii::Device& device, VmaAllocator allocator,
+                     vk::Format format, const vk::Extent3D& extent,
+                     vk::ImageUsageFlags usage)
+    : allocator(allocator), format(format) {
+  const vk::ImageCreateInfo imageCI({}, vk::ImageType::e3D, format, extent, 1,
+                                    1, vk::SampleCountFlagBits::e1,
+                                    vk::ImageTiling::eOptimal, usage);
+  const VkImageCreateInfo& vkImageCI = imageCI;
+  VmaAllocationCreateInfo allocCI{};
+  allocCI.usage = VMA_MEMORY_USAGE_AUTO;
+  VkImage vkImage = VK_NULL_HANDLE;
+  const VkResult result = vmaCreateImage(allocator, &vkImageCI, &allocCI,
+                                         &vkImage, &alloc, &allocInfo);
+  assert(result == VK_SUCCESS && "VMA ERROR: failed to create volume.");
+  image = vk::Image(vkImage);
+  imageView = vk::raii::ImageView(
+      device,
+      vk::ImageViewCreateInfo({}, image, vk::ImageViewType::e3D, format, {},
+                              {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}));
+}
+
 VgeuImage::~VgeuImage() {
   // std::cout << "Call: VgeuImage Destructor" << std::endl;
   vmaDestroyImage(allocator, static_cast<VkImage>(image), alloc);

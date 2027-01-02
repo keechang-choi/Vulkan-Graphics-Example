@@ -27,8 +27,9 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 18 | [gaussian_splatting](../src/examples/gaussian_splatting) | 3D 가우시안 뷰어. 투영, GPU 기수 정렬, 구면 조화, 정렬 없는 확률적 방법 | [18_gaussian_splatting.md](18_gaussian_splatting.md) |
 | 19 | [radiance_fields](../src/examples/radiance_fields) | 사진에서 3D 장면 배우기. NeRF, 해시 격자, 3D 가우시안(미분 가능한 래스터라이저) | [19_radiance_fields.md](19_radiance_fields.md) |
 | 20 | [inverse_rendering](../src/examples/inverse_rendering) | 그림에서 재질, 빛, 모양 찾기. 가장자리의 미분, 구면 가우시안, 거리 함수 | [20_inverse_rendering.md](20_inverse_rendering.md) |
+| 22 | [sky](../src/examples/sky) | 볼류메트릭 구름, 대기 산란, Mie 이론, 무리와 무지개, 변하는 날씨와 태양 | [22_sky.md](22_sky.md) |
 
-11~17은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11, 13, 17은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
+11~20은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11, 13, 17, 19, 20은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
 
 ## 공통 기반 구조 (`src/base/`)
 

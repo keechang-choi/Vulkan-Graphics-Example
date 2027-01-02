@@ -58,6 +58,7 @@ set(VGE_SHADERS_fur common)
 set(VGE_SHADERS_oit common)
 set(VGE_SHADERS_antialiasing common)
 set(VGE_SHADERS_gaussian_splatting common)
+set(VGE_SHADERS_sky common)
 
 find_program(VGE_TINT tint HINTS "$ENV{VGE_TINT_DIR}" "${VGE_TINT_DIR}"
   NO_CMAKE_FIND_ROOT_PATH)

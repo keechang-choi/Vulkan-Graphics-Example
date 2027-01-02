@@ -75,6 +75,21 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
                  "depth of the wet film the scene starts with (world units)");
   app.add_option("--drop-speed", dropSpeedOverride,
                  "speed at which paint leaves the spoid");
+  app.add_option_function<std::string>(
+         "--paint",
+         [this](const std::string& name) {
+           for (int i = 0; i < static_cast<int>(std::size(kPaintKinds)); i++)
+             if (name == kPaintKinds[i].name) paintKind = i;
+         },
+         "kind of paint: plain, watercolor, gouache, acrylic, oil, ink")
+      ->check(CLI::IsMember(std::vector<std::string>{
+          "plain", "watercolor", "gouache", "acrylic", "oil", "ink"}));
+  app.add_option("--transparency", transparencyOverride,
+                 "0 = opaque paint, 1 = barely tints what is below it")
+      ->check(CLI::Range(0.f, 1.f));
+  app.add_option("--concentration", concentrationOverride,
+                 "pigment in the paint, 0..1, one value per spoid")
+      ->check(CLI::Range(0.f, 1.f));
   app.add_option("--pause-at", pauseAt, "pause at this simulated time (s)");
   app.add_flag("--hide-ui", hideUi, "start without the UI panel");
   app.add_option_function<std::string>(
@@ -99,6 +114,11 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
          },
          "how colours mix on the canvas")
       ->check(CLI::IsMember({"additive", "subtractive", "kubelka-munk"}));
+  app.add_option_function<float>(
+         "--mix-strength",
+         [this](const float& v) { mixStrength = mixStrengthUi = v; },
+         "kubelka-munk: 1 = realistic, dull mixtures, lower = more colourful")
+      ->check(CLI::Range(0.2f, 1.f));
   app.add_option_function<std::string>(
          "--control",
          [this](const std::string& name) {
@@ -433,13 +453,14 @@ void VgeExample::applyPreset(Preset preset) {
   pendulumChains.assign(1, chain);
   spoids.assign(count, spoid);
   selectedSpoidUi = 0;
-  if (viscosityOverride) xsphC = *viscosityOverride;
   if (tensionOverride) surfaceTension = *tensionOverride;
   if (frictionOverride) floorFriction = *frictionOverride;
-  if (dryRateOverride) dryRate = *dryRateOverride;
   if (filmDepthOverride) filmDepth = *filmDepthOverride;
   if (dropSpeedOverride)
     for (Spoid& s : spoids) s.emissionVelocity = *dropSpeedOverride;
+  sceneViscosity = xsphC;
+  sceneDryRate = dryRate;
+  applyPaintKind();
   const SpoidControlMode presetControl = control;
   control = controlOverride.value_or(control);
   if (spoidControlMode != control) setSpoidControlMode(control);
@@ -452,6 +473,24 @@ void VgeExample::applyPreset(Preset preset) {
   // The base class rebuilds the view from this transform on every move.
   viewerTransform.translation = camera.getPosition();
   viewerTransform.rotation = camera.getRotationYXZ();
+}
+
+// Paint that is already on the canvas keeps its concentration, but the
+// transparency is one value for the whole picture.
+void VgeExample::applyPaintKind() {
+  const PaintKind& kind = kPaintKinds[paintKind];
+  transparency = transparencyOverride.value_or(kind.transparency);
+  xsphC = viscosityOverride.value_or(kind.viscosity < 0.f ? sceneViscosity
+                                                          : kind.viscosity);
+  dryRate = dryRateOverride.value_or(sceneDryRate * kind.drying);
+  wetGloss = kind.gloss;
+  relief = kind.relief;
+  rim = kind.rim;
+  for (size_t i = 0; i < spoids.size(); i++)
+    spoids[i].concentration = concentrationOverride.empty()
+                                  ? kind.concentration
+                                  : concentrationOverride[std::min(
+                                        i, concentrationOverride.size() - 1)];
 }
 
 void VgeExample::restartSimulation() {
@@ -567,6 +606,19 @@ void VgeExample::createChainBuffers() {
 // painting. Created in GENERAL layout (valid for both the compute imageStore in
 // M6-B and the fragment sample) and cleared to opaque white (blank paper).
 void VgeExample::createCanvasImage() {
+  const uint32_t tilesPerRow = (kCanvasTexRes + kTileSize - 1u) / kTileSize;
+  tileBuffer = std::make_unique<vgeu::VgeuBuffer>(
+      globalAllocator->getAllocator(), sizeof(uint32_t),
+      tilesPerRow * tilesPerRow,
+      vk::BufferUsageFlagBits::eStorageBuffer |
+          vk::BufferUsageFlagBits::eTransferDst,
+      VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+  vgeu::oneTimeSubmit(device, commandPool, queue,
+                      [&](const vk::raii::CommandBuffer& cmd) {
+                        cmd.fillBuffer(tileBuffer->getBuffer(), 0,
+                                       tileBuffer->getBufferSize(), 0u);
+                      });
+
   vk::Extent2D extent(kCanvasTexRes, kCanvasTexRes);
   canvasImage = std::make_unique<vgeu::VgeuImage>(
       device, globalAllocator->getAllocator(), vk::Format::eR8G8B8A8Unorm,
@@ -854,6 +906,12 @@ void VgeExample::prepareFluidThicknessFramebuffer() {
 // color-mixing-mode change since the accumulators hold mode-specific units).
 void VgeExample::clearCanvas() {
   device.waitIdle();
+  // Keep at least ~12 accumulator texels across the radius of a stamp.
+  const float stampTexels = std::min(
+      depositRadius * static_cast<float>(kCanvasTexRes) / kCanvasWorld, 48.f);
+  accScale = 1;
+  while (accScale < 4 && stampTexels / static_cast<float>(accScale * 2) >= 12.f)
+    accScale *= 2;
   vk::ImageSubresourceRange range(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1);
   vgeu::oneTimeSubmit(
       device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
@@ -867,6 +925,8 @@ void VgeExample::clearCanvas() {
           cmd.clearColorImage(densityImages[k]->getImage(),
                               vk::ImageLayout::eGeneral, zero, range);
         }
+        cmd.fillBuffer(tileBuffer->getBuffer(), 0, tileBuffer->getBufferSize(),
+                       0u);
       });
 }
 
@@ -1010,7 +1070,7 @@ void VgeExample::createDescriptorPool() {
   poolSizes.emplace_back(vk::DescriptorType::eUniformBuffer,
                          MAX_CONCURRENT_FRAMES * 4u);
   // Compute set: 10 storage buffers per frame (particles, cellCount, cellStart,
-  // cellOffset, sortedIds, deltaP, particlesPrev for the ping-pong predict,
+  // canvas tiles, sortedIds, deltaP, particlesPrev for the ping-pong predict,
   // plus liveCount + prevLiveCount for M6-C-2 compaction).
   poolSizes.emplace_back(vk::DescriptorType::eStorageBuffer,
                          MAX_CONCURRENT_FRAMES * 10u);
@@ -1019,7 +1079,7 @@ void VgeExample::createDescriptorPool() {
   // per frame -- slice 2 Task 2.4 added smoothed-depth, slice 3 Task 3.2
   // added thickness).
   poolSizes.emplace_back(vk::DescriptorType::eCombinedImageSampler,
-                         MAX_CONCURRENT_FRAMES * 6u);
+                         MAX_CONCURRENT_FRAMES * 8u);  // + frontDepthSets
   // Storage images per compute set: 1 canvas (binding 8) + 4 K/S accumulators
   // (11-14) + 1 dry layer (15) = 6, plus the slice-2 bilateral blur's 2
   // descriptor sets per frame (X: linearDepth->tmp, Y: tmp->smooth, X2:
@@ -1029,7 +1089,7 @@ void VgeExample::createDescriptorPool() {
       MAX_CONCURRENT_FRAMES * 6u + MAX_CONCURRENT_FRAMES * 6u);
   vk::DescriptorPoolCreateInfo descriptorPoolCI(
       vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-      MAX_CONCURRENT_FRAMES * 3u + MAX_CONCURRENT_FRAMES * 3u, poolSizes);
+      MAX_CONCURRENT_FRAMES * 3u + MAX_CONCURRENT_FRAMES * 4u, poolSizes);
   descriptorPool = vk::raii::DescriptorPool(device, descriptorPoolCI);
 }
 
@@ -1370,6 +1430,29 @@ void VgeExample::createFluidDepthPipeline() {
 // and additive blending into the single R16F thickness attachment. Reuses
 // pipelineLayout (set 0 = GlobalUbo) and renders into fluidThicknessFB's pass.
 void VgeExample::createFluidThicknessPipeline() {
+  // Depth and concentration of the front surface.
+  std::array<vk::DescriptorSetLayoutBinding, 2> binding{
+      vk::DescriptorSetLayoutBinding(0,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     1, vk::ShaderStageFlagBits::eFragment),
+      vk::DescriptorSetLayoutBinding(1,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     1, vk::ShaderStageFlagBits::eFragment)};
+  frontDepthSetLayout = vk::raii::DescriptorSetLayout(
+      device, vk::DescriptorSetLayoutCreateInfo({}, binding));
+  std::array<vk::DescriptorSetLayout, 2> setLayouts{*descriptorSetLayout,
+                                                    *frontDepthSetLayout};
+  fluidThicknessPipelineLayout = vk::raii::PipelineLayout(
+      device, vk::PipelineLayoutCreateInfo({}, setLayouts));
+  for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
+    // Written in writeFluidDescriptors().
+    frontDepthSets.push_back(
+        std::move(vk::raii::DescriptorSets(
+                      device, vk::DescriptorSetAllocateInfo(
+                                  *descriptorPool, *frontDepthSetLayout))
+                      .front()));
+  }
+
   auto vertCode =
       vgeu::readFile(getShadersPath() + "/paint_splatter/fluid_depth.vert.spv");
   auto fragCode = vgeu::readFile(getShadersPath() +
@@ -1446,13 +1529,13 @@ void VgeExample::createFluidThicknessPipeline() {
   vk::PipelineDynamicStateCreateInfo dynamicSCI(
       vk::PipelineDynamicStateCreateFlags(), dynamicStates);
 
-  // Reuse the same pipelineLayout (set=0 = GlobalUbo); render into the
+  // Render into the
   // thickness framebuffer's single-attachment pass.
   vk::GraphicsPipelineCreateInfo graphicsPipelineCI(
       vk::PipelineCreateFlags(), shaderStageCIs, &vertexInputSCI,
       &inputAssemblySCI, nullptr, &viewportSCI, &rasterizationSCI,
       &multisampleSCI, &depthStencilSCI, &colorBlendSCI, &dynamicSCI,
-      *pipelineLayout, *fluidThicknessFB.renderPass);
+      *fluidThicknessPipelineLayout, *fluidThicknessFB.renderPass);
 
   fluidThicknessPipeline =
       vk::raii::Pipeline(device, pipelineCache, graphicsPipelineCI);
@@ -1615,6 +1698,42 @@ void VgeExample::createFluidComposite() {
       vk::raii::Pipeline(device, pipelineCache, graphicsPipelineCI);
 }
 
+// Opacity is 1 - exp(-this * pigment depth in world units). Opaque paint has a
+// value of its own that makes one layer of particles hide well. The more
+// transparent or watery the paint, the more its density shows, and then the
+// liquid must be as dense as the mark it leaves: the canvas sums
+// depositStrength over the particles of a layer, each spread by the stamp of
+// deposit.comp, whose integral is 0.3 pi radius^2. The liquid is drawn thicker
+// than it is, as the ellipsoids overlap (radius in fluid_depth.vert).
+float VgeExample::pigmentSumPerDepth() const {
+  const float particlesPerVolume = 1.f / (0.03f * 0.03f * 0.03f);
+  const float texel = kCanvasWorld / static_cast<float>(kCanvasTexRes);
+  const float radius = glm::clamp(depositRadius, texel, 48.f * texel);
+  return particlesPerVolume * 0.3f * glm::pi<float>() * radius * radius;
+}
+
+glm::vec4 VgeExample::liquidOpacity() const {
+  const float drawnRadius = 0.05f * pointScale / 0.03f;  // in particle spacings
+  const float drawnVolume =
+      4.f / 3.f * glm::pi<float>() * drawnRadius * drawnRadius * drawnRadius;
+  const float dried =
+      coverageK * depositStrength * pigmentSumPerDepth() / drawnVolume;
+  const float opaque = 9.f * fluidThicknessScale;
+  // Falls quickly, so that slightly transparent paint already keeps its
+  // strength when it dries.
+  const float opaqueness = std::pow(1.f - transparency, 3.f);
+  return {opaque * hidingScale(), dried * hidingScale(), opaqueness, wetGloss};
+}
+
+// The outline of a dry mark is a contour of the summed pigment. One value for
+// the whole canvas, so the most watery paint decides: the edge of a strong one
+// next to it gets a little wider, instead of the watery one breaking up.
+float VgeExample::outlineConcentration() const {
+  float lowest = 1.f;
+  for (const Spoid& s : spoids) lowest = std::min(lowest, s.concentration);
+  return std::max(lowest, 0.02f);
+}
+
 // Fills and uploads this frame's SsfUbo: inverse projection (for view-space
 // reconstruction in later slices), the light direction transformed into view
 // space (mirrors how updateGlobalUbo derives view-space quantities from
@@ -1632,9 +1751,9 @@ void VgeExample::updateSsfUbo() {
                          fluidDiffuseWrap);  // xyz view space, w = diffuse wrap
   u.params0 = glm::vec4(fluidSpecPower, fluidSpecStrength, fluidThicknessScale,
                         static_cast<float>(fluidWaterMode ? 1 : 0));
-  u.params1 =
-      glm::vec4(fluidAmbient, fluidThicknessBlur * kParticleSpacing / 0.03f,
-                100.f, fluidBlurDepthSigma);
+  u.params1 = glm::vec4(
+      fluidAmbient, fluidThicknessBlur * kParticleSpacing / 0.03f, 0.f, 0.f);
+  u.params2 = liquidOpacity();
   u.texel = glm::vec4(1.f / fluidFB.width, 1.f / fluidFB.height,
                       (renderMode == RenderMode::FluidDepthDebug) ? 1.f : 0.f,
                       fluidDebugNormals ? 1.f : 0.f);
@@ -1706,11 +1825,11 @@ void VgeExample::createFluidBlur() {
 // Swapchain-sized fluid targets -> composite + blur descriptor sets.
 void VgeExample::writeFluidDescriptors() {
   std::vector<vk::DescriptorImageInfo> imageInfos;
-  imageInfos.reserve(MAX_CONCURRENT_FRAMES * 11u);
+  imageInfos.reserve(MAX_CONCURRENT_FRAMES * 12u);
   std::vector<vk::DescriptorBufferInfo> bufferInfos;
   bufferInfos.reserve(MAX_CONCURRENT_FRAMES * 2u);
   std::vector<vk::WriteDescriptorSet> writeDescriptorSets;
-  writeDescriptorSets.reserve(MAX_CONCURRENT_FRAMES * 13u);
+  writeDescriptorSets.reserve(MAX_CONCURRENT_FRAMES * 14u);
 
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
     // linearDepth's render-pass finalLayout is GENERAL (slice 2: it's also
@@ -1723,9 +1842,15 @@ void VgeExample::writeFluidDescriptors() {
     writeDescriptorSets.emplace_back(*ssfDescriptorSets[i], 0, 0,
                                      vk::DescriptorType::eCombinedImageSampler,
                                      imageInfos.back());
+    writeDescriptorSets.emplace_back(*frontDepthSets[i], 0, 0,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     imageInfos.back());
     imageInfos.push_back(fluidFB.color[i]->descriptorImageInfo(
         *fluidSampler, vk::ImageLayout::eShaderReadOnlyOptimal));
     writeDescriptorSets.emplace_back(*ssfDescriptorSets[i], 1, 0,
+                                     vk::DescriptorType::eCombinedImageSampler,
+                                     imageInfos.back());
+    writeDescriptorSets.emplace_back(*frontDepthSets[i], 1, 0,
                                      vk::DescriptorType::eCombinedImageSampler,
                                      imageInfos.back());
     bufferInfos.push_back(ssfUboBuffers[i]->descriptorInfo());
@@ -1915,7 +2040,6 @@ void VgeExample::createGridBuffers() {
   };
   cellCountBuffers.reserve(MAX_CONCURRENT_FRAMES);
   cellStartBuffers.reserve(MAX_CONCURRENT_FRAMES);
-  cellOffsetBuffers.reserve(MAX_CONCURRENT_FRAMES);
   sortedIdBuffers.reserve(MAX_CONCURRENT_FRAMES);
   deltaPBuffers.reserve(MAX_CONCURRENT_FRAMES);
   // Phase 2: size the per-cell buffers to kMaxCells (capacity at the largest
@@ -1923,10 +2047,8 @@ void VgeExample::createGridBuffers() {
   // never reallocates these buffers or rewrites their descriptors.
   const uint32_t cellCap = kMaxCells;
   for (uint32_t i = 0; i < MAX_CONCURRENT_FRAMES; i++) {
-    cellCountBuffers.push_back(
-        makeBuf(cellCap, true));  // zeroed via fillBuffer
+    cellCountBuffers.push_back(makeBuf(cellCap, true));  // zeroed once, below
     cellStartBuffers.push_back(makeBuf(cellCap + 1u, false));
-    cellOffsetBuffers.push_back(makeBuf(cellCap + 1u, false));
     sortedIdBuffers.push_back(makeBuf(kMaxParticles, false));
     sortedXBuffers.push_back(std::make_unique<vgeu::VgeuBuffer>(
         globalAllocator->getAllocator(), sizeof(glm::vec4), kMaxParticles,
@@ -1935,9 +2057,15 @@ void VgeExample::createGridBuffers() {
     // deltaP: one vec4 per particle
     deltaPBuffers.push_back(std::make_unique<vgeu::VgeuBuffer>(
         globalAllocator->getAllocator(), sizeof(glm::vec4), kMaxParticles,
-        vk::BufferUsageFlagBits::eStorageBuffer,
+        vk::BufferUsageFlagBits::eStorageBuffer |
+            vk::BufferUsageFlagBits::eTransferDst,  // clears the block sums
         VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0));
   }
+  vgeu::oneTimeSubmit(
+      device, commandPool, queue, [&](const vk::raii::CommandBuffer& cmd) {
+        for (const auto& counts : cellCountBuffers)
+          cmd.fillBuffer(counts->getBuffer(), 0, counts->getBufferSize(), 0u);
+      });
 }
 
 // M6-C-2: per-slot GPU live-count buffers (uint[1]) + host-visible readback
@@ -2151,7 +2279,7 @@ void VgeExample::prepareCompute() {
 void VgeExample::createComputeDescriptorSetLayout() {
   std::vector<vk::DescriptorSetLayoutBinding> layoutBindings;
   // 0 particle SSBO (cur), 1 ComputeUbo, 2 cellCount, 3 cellStart,
-  // 4 cellOffset, 5 sortedIds, 6 deltaP, 7 particlesPrev (read-only, prev
+  // 4 canvas tiles, 5 sortedIds, 6 deltaP, 7 particlesPrev (read-only, prev
   // buffer of the ping-pong chain; used by pbf_predict). All visible to every
   // PBF compute stage.
   layoutBindings.emplace_back(0, vk::DescriptorType::eStorageBuffer, 1,
@@ -2214,7 +2342,7 @@ void VgeExample::createComputePipeline() {
   compute.pipeline = makePipeline("pbf_predict");
   compute.integrate = makePipeline("integrate");  // M8: per-substep integration
   compute.gridCount = makePipeline("grid_count");
-  for (uint32_t pass = 0; pass < 3; pass++) {
+  for (uint32_t pass = 0; pass < 2; pass++) {
     vk::SpecializationMapEntry entry(0, 0, sizeof(uint32_t));
     vk::SpecializationInfo spec(1, &entry, sizeof(uint32_t), &pass);
     compute.gridScan.push_back(makePipeline("grid_scan", &spec));
@@ -2231,6 +2359,12 @@ void VgeExample::createComputePipeline() {
   // here but dispatched on the GRAPHICS queue (see buildCommandBuffers).
   compute.deposit = makePipeline("deposit");
   compute.resolve = makePipeline("resolve");
+  {
+    const uint32_t pass = 1;
+    vk::SpecializationMapEntry entry(0, 0, sizeof(uint32_t));
+    vk::SpecializationInfo spec(1, &entry, sizeof(uint32_t), &pass);
+    compute.decay = makePipeline("resolve", &spec);
+  }
 }
 
 // Emit pipeline (M5): its own layout = the compute descriptor-set layout (so it
@@ -2414,6 +2548,7 @@ void VgeExample::readGpuTimers() {
   gpuMs.finalize = ms(kStampSolve, kStampFinalize);
   gpuMs.sim = ms(kStampSimBegin, kStampSimEnd);
   gpuMs.surface = ms(kStampSimEnd, kStampSurface);
+  gpuMs.deposit = ms(kStampDrawBegin, kStampDeposit);
   gpuMs.canvas = ms(kStampDrawBegin, kStampCanvas);
   gpuMs.splats = ms(kStampCanvas, kStampSplats);
   gpuMs.blur = ms(kStampSplats, kStampBlur);
@@ -2911,9 +3046,7 @@ void VgeExample::createComputeDescriptorSets() {
     vk::DescriptorBufferInfo cellStartInfo(
         cellStartBuffers[i]->getBuffer(), 0,
         cellStartBuffers[i]->getBufferSize());
-    vk::DescriptorBufferInfo cellOffsetInfo(
-        cellOffsetBuffers[i]->getBuffer(), 0,
-        cellOffsetBuffers[i]->getBufferSize());
+    vk::DescriptorBufferInfo tileInfo = tileBuffer->descriptorInfo();
     vk::DescriptorBufferInfo sortedInfo(sortedIdBuffers[i]->getBuffer(), 0,
                                         sortedIdBuffers[i]->getBufferSize());
     vk::DescriptorBufferInfo sortedXInfo = sortedXBuffers[i]->descriptorInfo();
@@ -2959,7 +3092,7 @@ void VgeExample::createComputeDescriptorSets() {
                                cellStartInfo),
         vk::WriteDescriptorSet(*compute.descriptorSets[i], 4, 0,
                                vk::DescriptorType::eStorageBuffer, nullptr,
-                               cellOffsetInfo),
+                               tileInfo),
         vk::WriteDescriptorSet(*compute.descriptorSets[i], 5, 0,
                                vk::DescriptorType::eStorageBuffer, nullptr,
                                sortedInfo),
@@ -3006,6 +3139,9 @@ void VgeExample::updateGlobalUbo() {
   globalUbo.renderParams =
       glm::vec4(pointScale * kParticleSpacing / 0.03f,
                 static_cast<float>(fluidFB.height), maxPointSize, 0.f);
+  globalUbo.mixParams = glm::vec4(
+      static_cast<float>(mixMode), ksFloor,
+      fluidWaterMode ? 0.f : hidingScale() / kPaintHidingDepth, mixStrength);
   std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &globalUbo,
               sizeof(GlobalUbo));
 }
@@ -3055,11 +3191,17 @@ void VgeExample::updateComputeUbo() {
   compute.ubo.cohesionFloor = cohesionFloor;  // M8: bounded cohesion pull
   compute.ubo.dpClampFactor = dpClampFactor;  // M8: UBO-driven dp clamp
   compute.ubo.densityScale = densityScale;    // fixed-point accumulator scale
-  compute.ubo.coverageK = coverageK;          // KM opacity buildup rate
-  compute.ubo.mixMode = mixMode;              // 0 add, 1 subtractive, 2 KM
-  compute.ubo.maxDensity = maxDensity;        // subtractive-mode density clamp
-  compute.ubo.ksFloor = ksFloor;              // KM pigment reflectance floor
+  compute.ubo.coverageK = coverageK * hidingScale();  // KM opacity buildup rate
+  compute.ubo.mixMode = mixMode;            // 0 add, 1 subtractive, 2 KM
+  compute.ubo.maxDensity = maxDensity;      // subtractive-mode density clamp
+  compute.ubo.ksFloor = ksFloor;            // KM pigment reflectance floor
   compute.ubo.paintSetRate = paintSetRate;  // wet->dry settle rate (all modes)
+  compute.ubo.accScale = accScale;
+  compute.ubo.outlineAt = outlineConcentration();
+  compute.ubo.relief =
+      relief / std::max(depositStrength * pigmentSumPerDepth(), 1e-6f);
+  compute.ubo.rim = rim;
+  compute.ubo.mixStrength = mixStrength;
   compute.ubo.confineToCanvas = confineToCanvas ? 1.f : 0.f;  // x/z wall clamp
   // Tub rim height in ABSOLUTE world units above the floor. Clamp just under
   // the grid ceiling so the rim always sits inside the neighbour-search grid
@@ -3196,8 +3338,9 @@ void VgeExample::consumeParticleReadback() {
       << "[paint_splatter] gpu ms: sim=" << gpuMs.sim << " (" << gpuMs.substeps
       << " substeps; one: grid=" << gpuMs.grid << " solve=" << gpuMs.solve
       << " finalize=" << gpuMs.finalize << ") surface=" << gpuMs.surface
-      << " canvas=" << gpuMs.canvas << " splats=" << gpuMs.splats
-      << " blur=" << gpuMs.blur << " rest=" << gpuMs.composite << std::endl;
+      << " canvas=" << gpuMs.canvas << " (deposit=" << gpuMs.deposit
+      << ") splats=" << gpuMs.splats << " blur=" << gpuMs.blur
+      << " rest=" << gpuMs.composite << std::endl;
 }
 
 // M6-C-2: read this slot's live-count copy (recorded when the slot was last
@@ -3597,9 +3740,11 @@ void VgeExample::recordPbfSubstep(const vk::raii::CommandBuffer& cmd,
                         vk::DependencyFlags{}, mb, nullptr, nullptr);
   }
 
-  // 1. build neighbor grid: clear counts -> count -> scan -> scatter
-  cmd.fillBuffer(cellCountBuffers[frame]->getBuffer(), 0,
-                 sizeof(uint32_t) * numCells, 0u);
+  // 1. build neighbor grid: clear block sums -> count -> scan -> scatter. The
+  // cell counts need no clear, the scatter of the last substep left them at 0.
+  const uint32_t scanBlocks = (numCells + kScanBlock - 1u) / kScanBlock;
+  cmd.fillBuffer(deltaPBuffers[frame]->getBuffer(), 0,
+                 sizeof(uint32_t) * scanBlocks, 0u);
   // transfer-write (fill) -> shader-read barrier
   {
     vk::MemoryBarrier mb(
@@ -3611,11 +3756,10 @@ void VgeExample::recordPbfSubstep(const vk::raii::CommandBuffer& cmd,
   }
   dispatchParticles(compute.gridCount);
   barrier();
-  const uint32_t scanBlocks = (numCells + kScanBlock - 1u) / kScanBlock;
   const uint32_t scanGroups = (scanBlocks + 63u) / 64u;
-  for (uint32_t pass = 0; pass < 3; pass++) {
+  for (uint32_t pass = 0; pass < 2; pass++) {
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *compute.gridScan[pass]);
-    cmd.dispatch(pass == 1 ? 1u : scanGroups, 1, 1);
+    cmd.dispatch(pass == 0 ? 1u : scanGroups, 1, 1);
     barrier();
   }
   dispatchParticles(compute.gridScatter);
@@ -3714,8 +3858,31 @@ void VgeExample::buildCommandBuffers() {
                                     1));
       drawCmdBuffers[currentFrameIndex].pipelineBarrier(
           vk::PipelineStageFlagBits::eComputeShader,
+          vk::PipelineStageFlagBits::eComputeShader |
+              vk::PipelineStageFlagBits::eTransfer,
+          vk::DependencyFlags{},
+          vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite,
+                            vk::AccessFlagBits::eShaderRead |
+                                vk::AccessFlagBits::eShaderWrite |
+                                vk::AccessFlagBits::eTransferWrite),
+          nullptr, preBarriers);
+    }
+    // These sliders change the whole picture, not only where paint lands.
+    if (const std::array<float, 5> now{coverageK * hidingScale(), maxDensity,
+                                       outlineConcentration(),
+                                       compute.ubo.relief, rim};
+        now != resolvedWith) {
+      resolvedWith = now;
+      drawCmdBuffers[currentFrameIndex].fillBuffer(tileBuffer->getBuffer(), 0,
+                                                   tileBuffer->getBufferSize(),
+                                                   1u);  // kTileDirty
+      drawCmdBuffers[currentFrameIndex].pipelineBarrier(
+          vk::PipelineStageFlagBits::eTransfer,
           vk::PipelineStageFlagBits::eComputeShader, vk::DependencyFlags{},
-          nullptr, nullptr, preBarriers);
+          vk::MemoryBarrier(vk::AccessFlagBits::eTransferWrite,
+                            vk::AccessFlagBits::eShaderRead |
+                                vk::AccessFlagBits::eShaderWrite),
+          nullptr, nullptr);
     }
     // Deposit: atomic-add the per-channel mixing quantity into the
     // accumulators.
@@ -3741,7 +3908,11 @@ void VgeExample::buildCommandBuffers() {
     drawCmdBuffers[currentFrameIndex].pipelineBarrier(
         vk::PipelineStageFlagBits::eComputeShader,
         vk::PipelineStageFlagBits::eComputeShader, vk::DependencyFlags{},
-        nullptr, nullptr, densityBarriers);
+        vk::MemoryBarrier(
+            vk::AccessFlagBits::eShaderWrite,  // the tiles
+            vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite),
+        nullptr, densityBarriers);
+    stampGpu(drawCmdBuffers[currentFrameIndex], kStampDeposit);
 
     // Resolve: density -> reflectance -> RGBA8 canvas. One thread per texel.
     drawCmdBuffers[currentFrameIndex].bindPipeline(
@@ -3751,6 +3922,21 @@ void VgeExample::buildCommandBuffers() {
         *compute.descriptorSets[currentFrameIndex], nullptr);
     const uint32_t groups = (kCanvasTexRes + 15u) / 16u;
     drawCmdBuffers[currentFrameIndex].dispatch(groups, groups, 1);
+    if (paintSetRate > 0.f) {
+      // Settled paint leaves the sums, once resolve has read them.
+      drawCmdBuffers[currentFrameIndex].pipelineBarrier(
+          vk::PipelineStageFlagBits::eComputeShader,
+          vk::PipelineStageFlagBits::eComputeShader, vk::DependencyFlags{},
+          vk::MemoryBarrier(vk::AccessFlagBits::eShaderRead,
+                            vk::AccessFlagBits::eShaderRead |
+                                vk::AccessFlagBits::eShaderWrite),
+          nullptr, nullptr);
+      drawCmdBuffers[currentFrameIndex].bindPipeline(
+          vk::PipelineBindPoint::eCompute, *compute.decay);
+      const uint32_t accGroups =
+          (kCanvasTexRes / static_cast<uint32_t>(accScale) + 15u) / 16u;
+      drawCmdBuffers[currentFrameIndex].dispatch(accGroups, accGroups, 1);
+    }
 
     // Barrier: resolve writes canvas -> fragment sample in the render pass.
     vk::ImageMemoryBarrier canvasBarrier(
@@ -3763,8 +3949,9 @@ void VgeExample::buildCommandBuffers() {
         vk::PipelineStageFlagBits::eComputeShader,
         vk::PipelineStageFlagBits::eFragmentShader, vk::DependencyFlags{},
         nullptr, nullptr, canvasBarrier);
+  } else {
+    stampGpu(drawCmdBuffers[currentFrameIndex], kStampDeposit);
   }
-
   stampGpu(drawCmdBuffers[currentFrameIndex], kStampCanvas);
 
   // --- Offscreen fluid depth pass (screen-space fluid rendering, slice 1) ---
@@ -3820,8 +4007,11 @@ void VgeExample::buildCommandBuffers() {
                                    (float)fluidFB.height, 0.f, 1.f));
     cb.setScissor(0, vk::Rect2D({0, 0}, {fluidFB.width, fluidFB.height}));
     cb.bindPipeline(vk::PipelineBindPoint::eGraphics, *fluidThicknessPipeline);
-    cb.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0,
-                          {*descriptorSets[currentFrameIndex]}, nullptr);
+    cb.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
+                          *fluidThicknessPipelineLayout, 0,
+                          {*descriptorSets[currentFrameIndex],
+                           *frontDepthSets[currentFrameIndex]},
+                          nullptr);
     // Same pause-snapshot logic as the depth pass: while frozen, render the
     // graphics-only snapshot so both ping-pong frames show identical data.
     const bool useFrozenThickness = simPaused && !simAdvance;
@@ -4187,6 +4377,17 @@ void VgeExample::onUpdateUIOverlay() {
 
   // --- the liquid itself ---
   if (ImGui::CollapsingHeader("Paint", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::Combo(
+            "kind", &paintKind,
+            [](void*, int i, const char** text) {
+              *text = kPaintKinds[i].name;
+              return true;
+            },
+            nullptr, static_cast<int>(std::size(kPaintKinds))))
+      applyPaintKind();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Sets transparency, concentration, viscosity, drying and gloss.");
     ImGui::DragFloat("viscosity", &xsphC, 0.005f, 0.f, 1.f, "%.3f");
     ImGui::DragFloat("surface tension", &surfaceTension, 0.01f, 0.f, 5.f,
                      "%.2f");
@@ -4302,6 +4503,19 @@ void VgeExample::onUpdateUIOverlay() {
       edited(ImGui::DragFloat("concentration", &s.concentration, 0.005f, 0.f,
                               1.f, "%.3f"),
              &Spoid::concentration);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Pigment in the liquid. Watery paint is pale, lets what is below\n"
+            "through and hardly tints a stronger one. For new paint.");
+      // Hue, saturation and value suit paint better than RGB. Only the default:
+      // a right click on the colour still offers the others.
+      static const bool hsv = [] {
+        ImGui::SetColorEditOptions(
+            ImGuiColorEditFlags_DisplayHSV | ImGuiColorEditFlags_Uint8 |
+            ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_PickerHueWheel);
+        return true;
+      }();
+      (void)hsv;
       edited(ImGui::ColorEdit3("color", &s.color.x), &Spoid::color);
       if (spoidControlMode == SpoidControlMode::Pendulum) {
         edited(
@@ -4408,15 +4622,41 @@ void VgeExample::onUpdateUIOverlay() {
       clearCanvasRequested = true;
     if (mixMode == 1)
       ImGui::DragFloat("max density", &maxDensity, 0.05f, 0.5f, 32.f, "%.2f");
+    ImGui::SliderFloat("transparency", &transparency, 0.f, 1.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Of the liquid and of the dry paint.\n"
+          "0: hides what is below; 1: barely tints it.");
+    ImGui::SliderFloat("relief", &relief, 0.f, 2.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(
+          "Thickness of the dry paint, seen by its light and shadow.\n"
+          "0: flat; 0.5: half has evaporated; 1: as poured.");
+    ImGui::SliderFloat("dark rim", &rim, 0.f, 2.f, "%.2f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Pigment that gathers at the edge, as in watercolour.");
     ImGui::DragFloat("coverage", &coverageK, 0.02f, 0.05f, 20.f, "%.2f");
-    if (mixMode == 2)
-      ImGui::DragFloat("mix vividness", &ksFloor, 0.002f, 0.02f, 0.4f, "%.3f");
+    if (mixMode == 2) {
+      ImGui::SliderFloat("pigment strength", &mixStrengthUi, 0.2f, 1.f, "%.2f");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "How much pigments darken each other when mixed.\n"
+            "1: realistic, dull mixtures; lower: more colourful.\n"
+            "Clears the canvas.");
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        mixStrength = mixStrengthUi;
+        clearCanvasRequested = true;
+      }
+      ImGui::DragFloat("darkest pigment", &ksFloor, 0.002f, 0.02f, 0.4f,
+                       "%.3f");
+    }
     // 0: strokes mix forever; higher: older paint sets and gets covered.
     ImGui::DragFloat("paint set rate", &paintSetRate, 0.02f, 0.f, 10.f, "%.2f");
   }
 
   if (ImGui::CollapsingHeader("Look")) {
     ImGui::Checkbox("water instead of paint", &fluidWaterMode);
+    ImGui::DragFloat("gloss of wet paint", &wetGloss, 0.01f, 0.f, 2.f, "%.2f");
     ImGui::DragFloat("gloss sharpness", &fluidSpecPower, 1.f, 1.f, 256.f,
                      "%.0f");
     ImGui::DragFloat("gloss strength", &fluidSpecStrength, 0.01f, 0.f, 4.f);

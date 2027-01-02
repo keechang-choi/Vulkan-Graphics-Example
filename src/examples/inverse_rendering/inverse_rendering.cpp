@@ -559,7 +559,8 @@ void VgeExample::recordCommands() {
   timer->mark(cmd);
   const vk::Extent2D extent = swapChainData->swapChainExtent;
   drawn[currentFrameIndex] =
-      opts.step == 1 || !headless || !learning || step == opts.steps;
+      opts.step == 1 || !headless || !learning || step == opts.steps ||
+      (maxFrames && getSubmittedFrames() + 1 >= *maxFrames);
   if (opts.step == 1) {
     for (int way = 0; way < kWays; way++)
       dispatch(cmd, edge.draw, *edgeTable, edgeLayout, edgeConstants(way),
