@@ -26,6 +26,7 @@ C++ (Vulkan-hpp RAII), CMake, MinGW-w64 환경에서 개발되었으며 Windows 
 | 17 | [neural_image](../src/examples/neural_image) | 이미지 한 장을 신경망, 특징 격자, 2D 가우시안으로 학습하기. Slang 자동 미분 | [17_neural_image.md](17_neural_image.md) |
 | 18 | [gaussian_splatting](../src/examples/gaussian_splatting) | 3D 가우시안 뷰어. 투영, GPU 기수 정렬, 구면 조화, 정렬 없는 확률적 방법 | [18_gaussian_splatting.md](18_gaussian_splatting.md) |
 | 19 | [radiance_fields](../src/examples/radiance_fields) | 사진에서 3D 장면 배우기. NeRF, 해시 격자, 3D 가우시안(미분 가능한 래스터라이저) | [19_radiance_fields.md](19_radiance_fields.md) |
+| 20 | [inverse_rendering](../src/examples/inverse_rendering) | 그림에서 재질, 빛, 모양 찾기. 가장자리의 미분, 구면 가우시안, 거리 함수 | [20_inverse_rendering.md](20_inverse_rendering.md) |
 
 11~17은 `--step N`으로 한 단계씩 따라가는 학습용 예제다. 11, 13, 17은 데스크탑에서만 빌드된다. 이유는 [10_web.md](10_web.md#what-cannot-run-in-a-browser)에 있다.
 
@@ -73,6 +74,7 @@ oit (투명한 것의 순서)
 neural_image (뉴럴 렌더링의 첫 단계: 표현과 미분. 목표 그림은 path_tracer가 만든다)
   └─► gaussian_splatting (3D 가우시안 그리기. 순서 문제는 oit, 픽셀보다 작은 것은 antialiasing)
         └─► radiance_fields (사진에서 장면 배우기. 사진은 path_tracer가 찍는다)
+              └─► inverse_rendering (색을 재질과 빛으로 나누고 모양도 찾기)
 
 multithreading (독립적 — 스레드와 동기화)
 ```

@@ -44,6 +44,9 @@ what is the light? One example, `inverse_rendering`.
 No shadows and no light between surfaces: both need more rays for every pixel,
 and stage 5 is about those. At most 1 GB of memory and a few minutes.
 
-## May change
+## What changed
 
-Whether step 3 gets along with one resolution of the grid, number of lights.
+- One resolution was not enough: the distance is a sum of four grids, learned
+  from coarse to fine. This made the difference between failure and success.
+- Rays walk in steps of one length instead of sphere tracing, as the learned field
+  is no distance at first. The steps also find the place closest to the surface.

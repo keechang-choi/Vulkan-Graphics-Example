@@ -108,7 +108,7 @@ bind groups. Both `glsl_to_wgsl.py` and `vk_webgpu.cpp` therefore use:
 | `path_tracer`, step 7 of `portals`, step 8 of `oit` | WebGPU has no acceleration structures, ray queries or ray tracing pipelines, so the hardware that finds the hits is out of reach | an own BVH, built by the CPU and traversed in a compute shader: another renderer, and many times slower |
 | `multithreading` | A thread in a browser is a worker with its own JavaScript objects, and WebGPU objects cannot be used by two of them. There are no secondary command buffers either, only render bundles. Shared memory needs two HTTP headers (COOP, COEP) that many hosts do not set | threads for the simulation only, which is not what the example shows |
 | `neural_image` | Many threads add to one float, and WGSL has atomics for integers only | sums without atomics or with fixed point numbers, for the training. Only drawing what was learned would work |
-| `radiance_fields` | The same: the training adds floats from many threads | the same |
+| `radiance_fields`, `inverse_rendering` | The same: the training adds floats from many threads | the same |
 
 `VGE_DESKTOP_ONLY` in [src/examples/CMakeLists.txt](../src/examples/CMakeLists.txt)
 lists these examples. Shaders with `_rt.` in their name are skipped.

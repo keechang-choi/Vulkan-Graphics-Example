@@ -224,3 +224,9 @@ These three grow with `--step N`, or the "step" menu, one idea at a time. Deskto
 - measured on photos that were not used for the training
 - the picture appears coarse while the camera moves and gets finer when it rests
 - docs: [19_radiance_fields.md](docs/19_radiance_fields.md)
+
+### [inverse_rendering](src/examples/inverse_rendering)
+- material, light and shape found from pictures, so that the light can be changed
+- derivatives of moving edges in three ways, light as spherical Gaussians, shape as a grid of distances
+- compared with the hidden numbers, also for known light, noise and few photos
+- docs: [20_inverse_rendering.md](docs/20_inverse_rendering.md)
