@@ -11,7 +11,7 @@ struct Camera {
 };
 // What is left of a Gaussian on the screen, in pixels
 struct Splat : IDifferentiable {
-  float3 inverse;  // of the covariance: xx, xy, yy
+  float3 shape;  // see distance2()
   float opacity;
   float3 color;
   float depth;
@@ -33,6 +33,7 @@ struct Splat : IDifferentiable {
 [[vk::binding(11)]] RWStructuredBuffer<float4> image;
 [[vk::binding(12)]] RWStructuredBuffer<float> errors;  // for each tile
 [[vk::binding(13)]] RWStructuredBuffer<uint> used;     // pairs, and the most so far
+[[vk::binding(14)]] StructuredBuffer<float> order;
 
 struct Pass {
   int count;  // of Gaussians
@@ -57,6 +58,7 @@ struct Pass {
   // Where a Gaussian ends, as the square of a distance in standard deviations,
   // and the light behind which nothing is visible
   float reach2, enough;
+  int fixedOrder;  // for the check: the depth is the place in order
 };
 [[vk::push_constant]] Pass pass;
 
@@ -103,9 +105,13 @@ Splat project(Array<float, kNumbers> g, no_diff Camera camera) {
   float3 u = float3(dot(jx, m0), dot(jx, m1), dot(jx, m2));
   float3 v = float3(dot(jy, m0), dot(jy, m1), dot(jy, m2));
   // About a pixel wide at least, or small ones fall between the pixels
-  float a = dot(u, u) + 0.3, b = dot(u, v), c = dot(v, v) + 0.3;
-  float area = a * c - b * b;
-  splat.inverse = float3(c, -b, a) / area;
+  float b = dot(u, v), c = dot(v, v) + 0.3;
+  // The determinant a c - b b, with a = dot(u, u) + 0.3. As a difference it has
+  // no right digits for a long thin one close to the camera, and can even be
+  // negative. This is the same as a sum (identity of Lagrange).
+  float3 normal = cross(u, v);
+  float area = dot(normal, normal) + 0.3 * (dot(u, u) + dot(v, v)) + 0.09;
+  splat.shape = float3(c / area, b / c, 1.0 / c);
 
   splat.opacity = 1.0 / (1.0 + exp(-g[10]));
   // Real spherical harmonics with the order and signs of 3DGS files
@@ -127,6 +133,14 @@ Splat project(Array<float, kNumbers> g, no_diff Camera camera) {
       color += basis[i] * float3(g[11 + 3 * i], g[12 + 3 * i], g[13 + 3 * i]);
   splat.color = max(color, 0.0);
   return splat;
+}
+
+// The distance from the center in standard deviations, squared: d^T C^-1 d, with
+// C = (a b, b c). Written as a sum of squares it is never negative, whatever is
+// rounded. Otherwise exp(-r2 / 2) is huge and the splat covers everything.
+float distance2(float3 shape, float2 d) {
+  float x = d.x - shape.y * d.y;
+  return shape.x * x * x + shape.z * d.y * d.y;
 }
 
 Array<float, kNumbers> numbersOf(int i) {
@@ -157,9 +171,9 @@ void splat_project_comp(uint3 id: SV_DispatchThreadID) {
   Splat splat = project(numbersOf(i), cameras[pass.camera]);
   splats[i] = splat;
   if (splat.depth < kNear || splat.opacity < 0.004) return;
-  // The covariance is the inverse of the inverse.
-  float area = splat.inverse.x * splat.inverse.z - splat.inverse.y * splat.inverse.y;
-  float2 reach = sqrt(pass.reach2 * splat.inverse.zx / area);
+  float3 shape = splat.shape;
+  float2 variance = float2(1.0 / shape.x + shape.y * shape.y / shape.z, 1.0 / shape.z);
+  float2 reach = sqrt(pass.reach2 * variance);
   float2 low = splat.center - reach, high = splat.center + reach;
   if (!(all(high > 0.0) && all(low < float2(pass.width, pass.height)))) return;
   int2 first = clamp(int2(floor(low / 16.0)), 0, tileCount() - 1);
@@ -169,6 +183,7 @@ void splat_project_comp(uint3 id: SV_DispatchThreadID) {
   if (at + n > uint(pass.pairs)) return;  // see SplatField::beginFrame()
   float steps = float((1 << pass.depthBits) - 1);
   uint depth = uint(saturate((splat.depth - kNear) / (kFar - kNear)) * steps);
+  if (pass.fixedOrder == 1) depth = uint(order[i]);
   for (int y = first.y; y <= last.y; y++)
     for (int x = first.x; x <= last.x; x++) {
       keys[at] = uint(y * tileCount().x + x) << pass.depthBits | depth;
@@ -200,8 +215,7 @@ struct Pixel {
 
 // How opaque a splat is here. e: exp(-r^2 / 2), 0 if it is too far away
 float opacityAt(Splat splat, float2 d, out float e) {
-  float r2 = splat.inverse.x * d.x * d.x + 2.0 * splat.inverse.y * d.x * d.y +
-             splat.inverse.z * d.y * d.y;
+  float r2 = distance2(splat.shape, d);
   e = r2 < pass.reach2 ? exp(-0.5 * r2) : 0.0;
   return min(splat.opacity * e, 0.999);
 }
@@ -284,7 +298,7 @@ void splat_backward_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID)
     uint g = sortedValues[i];
     Splat splat = splats[g];
     float2 d = position - splat.center;
-    float3 toCenter = float3(0.0), toInverse = float3(0.0), toColor = float3(0.0);
+    float3 toCenter = float3(0.0), toShape = float3(0.0), toColor = float3(0.0);
     float toOpacity = 0.0, e;
     if (left > pass.enough) {
       float a = opacityAt(splat, d, e);
@@ -295,23 +309,24 @@ void splat_backward_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID)
         toColor = dColor * left * a;
         toOpacity = dA * e;
         float dR2 = -0.5 * dA * a;
-        toInverse = dR2 * float3(d.x * d.x, 2.0 * d.x * d.y, d.y * d.y);
-        toCenter.xy = -2.0 * dR2 *
-                      float2(splat.inverse.x * d.x + splat.inverse.y * d.y,
-                             splat.inverse.y * d.x + splat.inverse.z * d.y);
+        // By hand, the derivatives of distance2()
+        float3 shape = splat.shape;
+        float x = d.x - shape.y * d.y, toX = 2.0 * shape.x * x;
+        toShape = dR2 * float3(x * x, -toX * d.y, d.y * d.y);
+        toCenter.xy = -dR2 * float2(toX, 2.0 * shape.z * d.y - toX * shape.y);
         left *= 1.0 - a;
       }
     }
     // One thread adds for all that run together.
     toCenter = WaveActiveSum(float3(toCenter.xy, toOpacity));
-    toInverse = WaveActiveSum(toInverse);
+    toShape = WaveActiveSum(toShape);
     toColor = WaveActiveSum(toColor);
     if (WaveIsFirstLane() &&
-        (any(toCenter != 0.0) || any(toInverse != 0.0) || any(toColor != 0.0))) {
+        (any(toCenter != 0.0) || any(toShape != 0.0) || any(toColor != 0.0))) {
       int at = int(g) * kScreen;
       for (int k = 0; k < 3; k++) {
         InterlockedAdd(gradients[at + k], toCenter[k]);
-        InterlockedAdd(gradients[at + 3 + k], toInverse[k]);
+        InterlockedAdd(gradients[at + 3 + k], toShape[k]);
         InterlockedAdd(gradients[at + 6 + k], toColor[k]);
       }
     }
@@ -325,7 +340,7 @@ Array<float, kNumbers> backToSpace(int i) {
   int at = i * kScreen;
   d.center = float2(gradients[at], gradients[at + 1]);
   d.opacity = gradients[at + 2];
-  d.inverse = float3(gradients[at + 3], gradients[at + 4], gradients[at + 5]);
+  d.shape = float3(gradients[at + 3], gradients[at + 4], gradients[at + 5]);
   d.color = float3(gradients[at + 6], gradients[at + 7], gradients[at + 8]);
   d.depth = 0.0;
   d.unused = float2(0.0);

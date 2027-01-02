@@ -80,6 +80,7 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
   splats = create(static_cast<vk::DeviceSize>(gaussians) * kSplatBytes);
   tiles = create(kMostTiles * 8);
   used = create(8);
+  order = create(static_cast<vk::DeviceSize>(gaussians) * 4);
   sort =
       std::make_unique<vgeu::GpuSort>(device, context.allocator, context.cache,
                                       context.glslShaders, kMostPairs);
@@ -90,7 +91,7 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
 
   table = std::make_unique<vgeu::DescriptorTable>(
       device,
-      std::vector<vgeu::Binding>(14, {vk::DescriptorType::eStorageBuffer,
+      std::vector<vgeu::Binding>(15, {vk::DescriptorType::eStorageBuffer,
                                       vk::ShaderStageFlagBits::eCompute}),
       context.framesInFlight);
   // Only for the driver, whose layout has a type that is not const
@@ -108,6 +109,7 @@ SplatField::SplatField(const FieldContext& context, const FieldSettings& wanted)
   table->writeAll(9, info(sort->sortedValues(kKeyBits)));
   table->writeAll(10, info(*tiles));
   table->writeAll(13, info(*used));
+  table->writeAll(14, info(*order));
   const size_t cameraCount = context.photos.cameras.size();
   for (uint32_t i = 0; i < context.framesInFlight; i++) {
     cameras.push_back(vgeu::createMappedBuffer(
@@ -454,6 +456,27 @@ bool SplatField::checkGradients() {
   // The usual limits cut the picture off, which has no derivative.
   values.reach2 = 40.f;
   values.enough = 0.f;
+  // The picture jumps where two Gaussians change their order, and those at the
+  // same depth come in another order each time. The derivatives know nothing of
+  // that, so here the order stays as it is now.
+  submit([&](const vk::raii::CommandBuffer& cmd) {
+    dispatch(cmd, 0, pipelines.project, values,
+             (gaussians + kGroup - 1) / kGroup);
+  });
+  const std::vector<float> screen =
+      readBack(*splats, static_cast<size_t>(gaussians) * kSplatBytes / 4);
+  const auto depthOf = [&](int i) {
+    return screen[static_cast<size_t>(i) * (kSplatBytes / 4) + kDepth];
+  };
+  std::vector<int> nearest(static_cast<size_t>(gaussians));
+  std::iota(nearest.begin(), nearest.end(), 0);
+  std::stable_sort(nearest.begin(), nearest.end(),
+                   [&](int a, int b) { return depthOf(a) < depthOf(b); });
+  std::vector<float> ranks(nearest.size());
+  for (size_t i = 0; i < nearest.size(); i++)
+    ranks[static_cast<size_t>(nearest[i])] = static_cast<float>(i);
+  write(*order, ranks);
+  values.fixedOrder = 1;
   submit([&](const vk::raii::CommandBuffer& cmd) {
     recordLists(cmd, 0, values);
     recordTiles(cmd, 0, pipelines.backward, values);
@@ -475,14 +498,10 @@ bool SplatField::checkGradients() {
     const auto* loss = static_cast<const float*>(errors[0]->getMappedData());
     return std::vector<float>(loss, loss + tilesOfPhoto);
   };
-
-  const std::vector<float> screen =
-      readBack(*splats, static_cast<size_t>(gaussians) * kSplatBytes / 4);
-
-  // The picture jumps where two Gaussians change their order. So every number
-  // is judged alone and with several changes: a wrong derivative fits with none
-  // of them, and then most of the numbers fail. Not chosen are Gaussians close
-  // to the camera, where the linear projection is far from the real one.
+  // Every number is judged alone and with several changes: a wrong derivative
+  // fits with none of them, and then most of the numbers fail. Not chosen are
+  // Gaussians close to the camera, where the linear projection is far from the
+  // real one.
   struct Kind {
     const char* name;
     int first, count;
@@ -498,12 +517,9 @@ bool SplatField::checkGradients() {
     double sum = 0.0;
     for (int i = 0; i < count_; i++) {
       const float value = derived[2 * static_cast<size_t>(i)];
-      const float depth =
-          screen[static_cast<size_t>(i / kNumbers) * (kSplatBytes / 4) +
-                 kDepth];
       if (i % kNumbers >= kind.first &&
-          i % kNumbers < kind.first + kind.count && depth > 1.f &&
-          std::isfinite(value))
+          i % kNumbers < kind.first + kind.count &&
+          depthOf(i / kNumbers) > 1.f && std::isfinite(value))
         sum += std::abs(value);
       sums[static_cast<size_t>(i)] = sum;
     }

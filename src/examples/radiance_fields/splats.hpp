@@ -42,6 +42,7 @@ private:
     float positionRate, rate, noise, opacityCost, scaleCost;
     int absolute, seed, changed;
     float epsilon, reach2, enough;
+    int fixedOrder;  // for the check
   };
 
   std::vector<float> initialNumbers() const;
@@ -69,6 +70,7 @@ private:
   int uncertain = 0;  // frames until it is known how many pairs there are
   int lastLevel = -1;
   Buffer parameters, gradients, moments, splats, tiles, used;
+  Buffer order;                             // by depth, for the check
   std::vector<Buffer> cameras, usedCopies;  // by frame
   std::unique_ptr<vgeu::GpuSort> sort;
   std::unique_ptr<vgeu::DescriptorTable> table;
