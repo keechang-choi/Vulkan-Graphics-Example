@@ -8,6 +8,7 @@
 // std
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace vgeu {
 
@@ -51,6 +52,29 @@ float GpuTimer::undisturbed(uint32_t section) const {
   const auto place =
       sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 10);
   std::nth_element(sorted.begin(), place, sorted.end());
+  return *place;
+}
+
+std::vector<float> GpuTimer::frames() const {
+  std::vector<float> sums;
+  for (const std::vector<float>& frame : recent)
+    sums.push_back(std::accumulate(frame.begin(), frame.end(), 0.f));
+  return sums;
+}
+
+float GpuTimer::meanFrame() const {
+  const std::vector<float> sums = frames();
+  if (sums.empty()) return 0.f;
+  return std::accumulate(sums.begin(), sums.end(), 0.f) /
+         static_cast<float>(sums.size());
+}
+
+float GpuTimer::slowFrame() const {
+  std::vector<float> sums = frames();
+  if (sums.empty()) return 0.f;
+  const auto place =
+      sums.begin() + static_cast<std::ptrdiff_t>(sums.size() * 19 / 20);
+  std::nth_element(sums.begin(), place, sums.end());
   return *place;
 }
 

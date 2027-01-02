@@ -1,0 +1,42 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "clouds.glsl"
+#include "light.glsl"
+// How deep below the clouds each cell of the grid is, seen from the light. All
+// pixels share it: without it every step of every ray walks to the light again.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 1, binding = 7, rgba16f) uniform writeonly image3D grid;
+
+void main() {
+  ivec3 cell = ivec3(gl_GlobalInvocationID);
+  // A part of the slices in every frame, all of them in the first one
+  if (frame.steps.w < 0.5) cell.z = cell.z * kGridTurns + int(frame.steps.y) % kGridTurns;
+  vec3 place = (vec3(cell) + 0.5) / vec3(kGrid);
+  vec2 q = place.xy * 2.0 - 1.0, range = frame.window.zw;
+  float r = length(q), depth = 0.0;
+  if (r < 0.97 && range.y > range.x) {
+    vec3 l = frame.light.xyz;
+    float h = mix(range.x, range.y, place.z * place.z);
+    vec3 p = vec3(q.x, 0.0, q.y) * kGridScale / (1.0 - r);
+    // As high over the curved ground as the rays of the view are
+    float away = length(p.xz);
+    p.y = h - kEye - away * away / (2.0 * kGround);
+    float up = ((kGround + kEye) * l.y + dot(p, l)) / (kGround + h);
+    // Goes on where the near steps of clouds.frag end, up to 3.9 km
+    float from = 0.0, dt = 0.1, inside;
+    for (int i = 0; i < 7; i++) {
+      float t = from + 0.4 * dt, hi = heightAt(h, up, t);
+      if (up > 0.0 && hi >= range.y) break;
+      vec3 at = p + l * t;
+      if (hi < frame.tops.x && hi > frame.low.x)
+        depth += lowDensity(at, hi, lowAround(at, hi), 0.0, inside) * dt;
+      if (hi > frame.mid.x && hi < frame.tops.y)
+        depth += midDensity(at, hi, highAt(at.xz, frame.since.zw), 0.0, inside) * dt;
+      from += dt;
+      dt *= 1.55;
+    }
+    depth += depthAbove(p, h);
+  }
+  imageStore(grid, cell, vec4(depth, 0.0, 0.0, 0.0));
+}
