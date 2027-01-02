@@ -24,6 +24,7 @@ struct Options {
   int rays = 1024;
   int gaussians = 60000;
   float fogCost = 0.003f;
+  bool emptyBlack = false;  // black pixels of the photos show nothing
   float rate = 0.f;
   bool onlyFullSize = false;
   int seed = 1;

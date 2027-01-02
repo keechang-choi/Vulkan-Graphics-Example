@@ -59,6 +59,7 @@ struct Pass {
   // and the light behind which nothing is visible
   float reach2, enough;
   int fixedOrder;  // for the check: the depth is the place in order
+  int emptyBlack;  // black pixels of photos show nothing, see targetAt()
 };
 [[vk::push_constant]] Pass pass;
 
@@ -241,12 +242,31 @@ void splat_draw_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID) {
       float4(draw(range, float2(id.xy) + 0.5).color, 1.0);
 }
 
+uint random(inout uint state) {  // PCG
+  state = state * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737u;
+  return (word >> 22) ^ word;
+}
+
 float3 photoAt(int2 pixel) {
   int size = pass.photoSize >> pass.level, first = 0;
   for (int i = 0; i < pass.level; i++)
     first += pass.photoCount * (pass.photoSize >> i) * (pass.photoSize >> i);
   uint c = photos[first + (pass.camera * size + pixel.y) * size + pixel.x];
   return float3(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u)) / 255.0;
+}
+
+// Where a photo is black there is nothing, but something black would look the
+// same, also right in front of another camera. So whatever lets light through
+// there shows another color in every step: only nothing at all is right.
+float3 targetAt(int2 pixel, out float3 back) {
+  float3 photo = photoAt(pixel);
+  back = float3(0.0);
+  if (pass.emptyBlack == 0 || any(photo != 0.0)) return photo;
+  uint state = uint(pass.step) * 9277u + uint(pass.seed) * 26699u;
+  random(state);
+  for (int k = 0; k < 3; k++) back[k] = float(random(state) >> 8) / 16777216.0;
+  return back;
 }
 
 groupshared float groupError[256];
@@ -259,11 +279,12 @@ void splat_measure_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID,
   uint tile = group.y * uint(tileCount().x) + group.x;
   groupError[index] = 0.0;
   if (all(int2(id.xy) < int2(pass.width, pass.height))) {
-    float3 color = draw(tiles[tile], float2(id.xy) + 0.5).color;
+    Pixel pixel = draw(tiles[tile], float2(id.xy) + 0.5);
     if (pass.absolute == 1) {
-      groupError[index] = dot(abs(color - photoAt(int2(id.xy))), float3(1.0));
+      float3 back, wanted = targetAt(int2(id.xy), back);
+      groupError[index] = dot(abs(pixel.color + pixel.left * back - wanted), float3(1.0));
     } else {
-      float3 d = saturate(color) - photoAt(int2(id.xy));
+      float3 d = saturate(pixel.color) - photoAt(int2(id.xy));
       groupError[index] = dot(d, d);
     }
   }
@@ -288,8 +309,10 @@ void splat_backward_comp(uint3 group: SV_GroupID, uint3 id: SV_DispatchThreadID)
   bool inside = all(int2(id.xy) < int2(pass.width, pass.height));
   float3 color = float3(0.0), dColor = float3(0.0);
   if (inside) {
-    color = draw(range, position).color;
-    dColor = sign(color - photoAt(int2(id.xy)));
+    float3 back, wanted = targetAt(int2(id.xy), back);
+    Pixel pixel = draw(range, position);
+    color = pixel.color + pixel.left * back;
+    dColor = sign(color - wanted);
   }
   float left = inside ? 1.0 : 0.0;
   float3 behind = color;  // what comes from this splat and those behind it
@@ -349,11 +372,6 @@ Array<float, kNumbers> backToSpace(int i) {
   return pair.d;
 }
 
-uint random(inout uint state) {  // PCG
-  state = state * 747796405u + 2891336453u;
-  uint word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737u;
-  return (word >> 22) ^ word;
-}
 float normal(inout uint state) {  // Box and Muller
   float a = (float(random(state) >> 8) + 1.0) / 16777217.0;
   float b = float(random(state) >> 8) / 16777216.0;

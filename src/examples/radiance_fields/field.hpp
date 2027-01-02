@@ -28,11 +28,12 @@ struct FieldContext {
 struct FieldSettings {
   int method = 1;  // 0: network, 1: hash grid, 2: Gaussians
   int steps = 20000;
-  float rate = 0.f;        // 0: chosen by the method
-  bool coarse = true;      // small photos first
-  float fogCost = 0.003f;  // of steps 1 and 2: makes thin fog disappear
-  int rays = 1024;         // for each step of steps 1 and 2
-  int gaussians = 60000;   // of step 3
+  float rate = 0.f;         // 0: chosen by the method
+  bool coarse = true;       // small photos first
+  float fogCost = 0.003f;   // of steps 1 and 2: makes thin fog disappear
+  bool emptyBlack = false;  // black pixels of the photos show nothing
+  int rays = 1024;          // for each step of steps 1 and 2
+  int gaussians = 60000;    // of step 3
   int seed = 1;
 };
 

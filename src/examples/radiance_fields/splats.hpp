@@ -43,6 +43,7 @@ private:
     int absolute, seed, changed;
     float epsilon, reach2, enough;
     int fixedOrder;  // for the check
+    int emptyBlack;
   };
 
   std::vector<float> initialNumbers() const;

@@ -15,7 +15,7 @@ differentiated?
 | 2 | `gaussian_splatting` | Viewer: projection of 3D Gaussians, radix sort on the GPU, spherical harmonics | blending of `oit`, prefix sum of `paint_splatter` | A public trained scene and a scene made from our models run in real time; order checked against a CPU sort |
 | 3 | `radiance_fields` | NeRF and 3D Gaussians learned from the same pictures | pictures and exact cameras of `path_tracer`, parts of 1 and 2 | Both compared on views that were not used for training |
 | 4 | `inverse_rendering` | Material, light and shape (SDF) found from pictures | `pbr`, image based lighting | Known values are found again; ambiguous cases are shown as such |
-| 5 | `neural_path_tracing` | Cache of indirect light and a denoiser, trained while running | realtime mode of `path_tracer` | Error at equal time against the existing filter |
+| 5 | step 9 of `path_tracer` (was planned as `neural_path_tracing`) | Cache of indirect light and a denoiser, trained while running | realtime mode of `path_tracer` | Error at equal time against the existing filter |
 
 ## Status, 2027-01-02
 

@@ -189,6 +189,7 @@ SplatField::Constants SplatField::constants(int width, int height,
   values.depthBits = kKeyBits - tileBits;
   // The colors that depend on the direction come later. Otherwise they explain
   // what is only a wrong shape.
+  values.emptyBlack = settings.emptyBlack ? 1 : 0;
   values.degree = progress() < 0.1f ? 0 : progress() < 0.2f ? 1 : 2;
   // As in the paper, for a scene of this size: a hundredth at the end
   values.positionRate =
