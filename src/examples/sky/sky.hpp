@@ -37,12 +37,16 @@ struct Options {
   float turn = 0.f;  // degrees per second
 #ifdef __EMSCRIPTEN__
   int scale = 2;  // pixels per pixel of the clouds
-  int steps = 240;
+  int steps = 160;
+  int map = 512;
+  bool autoQuality = true;  // coarser clouds if the GPU is too slow
 #else
   int scale = 1;
   int steps = 300;
-#endif
   int map = 1024;
+  bool autoQuality = false;
+#endif
+  int rough = 0;  // 1 and 2: fewer steps along the rays
   bool paused = false;
   bool checkOptics = false;
   std::vector<float> blow;        // a stroke of wind
@@ -83,6 +87,8 @@ struct FrameUbo {
   glm::vec4 trail{0.f};
   glm::vec4 flash{0.f};
   glm::vec4 pick{0.f};
+  glm::vec4 since{0.f};
+  glm::vec4 rough{0.f};
 };
 
 class VgeExample : public VgeBase {
@@ -118,6 +124,8 @@ private:
   void updateOptics();
 
   void updateView();
+  void updateQuality();
+  bool due(uint32_t turn) const;
   glm::vec2 lightDirection() const;
   glm::vec3 directionUnder(glm::vec2 mouse) const;
   glm::vec2 placeUnder(glm::vec2 mouse) const;
@@ -173,6 +181,8 @@ private:
   float sunElevation = 0.f;
   FrameUbo ubo;
   glm::vec2 lowWay{0.f}, midWay{0.f}, highWay{0.f};  // km
+  // The same when the weather map was drawn
+  glm::vec2 lowMapped{0.f}, midMapped{0.f}, highMapped{0.f};
   glm::vec2 lastMouse{0.f};
   bool dragging = false, wasDragging = false;
   glm::vec2 glide{0.f};  // radians per second
@@ -214,8 +224,9 @@ private:
   } guests;
   float wantedFov = 70.f;
   bool follow = true;
-  bool comingBack = false;  // follow has just been chosen again
-  float dragged = 0.f;      // pixels since the button went down
+  float meanFrame = 0.f, slowFor = 0.f;  // seconds
+  bool comingBack = false;               // follow has just been chosen again
+  float dragged = 0.f;                   // pixels since the button went down
   // Pitch and yaw: per second, to the light, and of the view as it was left
   glm::vec2 followSpeed{0.f}, lastLight{0.f}, lastView{0.f};
   bool showHelp = false;

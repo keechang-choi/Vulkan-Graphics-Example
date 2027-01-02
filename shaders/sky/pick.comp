@@ -27,7 +27,7 @@ void main() {
     float h = heightAt(kEye, d.y, t);
     vec3 p = d * t;
     vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0), map = vec4(0.0);
-    vec4 above = highAt(p.xz);
+    vec4 above = highAt(p.xz, h < frame.low.x ? frame.since.xy : h < frame.high.x ? frame.since.zw : frame.rough.xy);
     float inside;
     if (h < frame.low.x) {
       a.w = frame.lowShape.w > 0.001 ? 0.35 * above.w : 0.0;

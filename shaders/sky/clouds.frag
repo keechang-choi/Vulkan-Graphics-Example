@@ -15,20 +15,28 @@ float interleaved(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.067110
 // Depth of the clouds between a point and the light
 float depthToLight(vec3 p, float h, float jitter) {
   vec3 l = frame.light.xyz;
-  float depth = 0.0, dt = 0.045, t = dt * jitter, inside;
-  for (int i = 0; i < 7; i++) {
+  // Seven steps, or six larger ones. Both go 3.9 km: on a shorter way a deep
+  // cloud would seem thin and bright.
+  bool few = frame.rough.z > 0.5;
+  int count = few ? 6 : 7;
+  float depth = 0.0, dt = few ? 0.06 : 0.045, from = 0.0, inside;
+  for (int i = 0; i < count; i++) {
+    // Always near the start of the step. Anywhere within it gave stripes: one
+    // place, chosen anew for every pixel, then stands for two kilometers.
+    float t = from + (few ? 0.06 : 0.045) * jitter;
     float hi = heightAt(h, l.y, t);
+    if (l.y > 0.0 && hi >= frame.mid.x + frame.mid.y + kMidSpread) break;
     vec3 q = p + l * t;
     if (hi < frame.low.y && hi > frame.low.x)
-      depth += lowDensity(q, hi, lowAround(q, hi), i < 2 ? 0.35 : 0.0, inside) * dt;
+      depth += lowDensity(q, hi, lowAround(q, hi), i < 2 && !few ? 0.35 : 0.0, inside) * dt;
     if (hi > frame.mid.x && hi < frame.mid.x + frame.mid.y + kMidSpread)
-      depth += midDensity(q, hi, highAt(q.xz), 0.0, inside) * dt;
-    t += dt;
-    dt *= 1.85;
+      depth += midDensity(q, hi, highAt(q.xz, frame.since.zw), 0.0, inside) * dt;
+    from += dt;
+    dt *= few ? 2.02 : 1.85;
   }
   // What is further up, from the map
   if (h < frame.mid.x && l.y > 0.02) {
-    vec4 m = highAt(p.xz + l.xz * (frame.mid.x - h) / l.y);
+    vec4 m = highAt(p.xz + l.xz * (frame.mid.x - h) / l.y, frame.since.zw);
     depth += 2.2 * smoothstep(0.3, 0.9, m.x);
   }
   return depth;
@@ -153,6 +161,7 @@ void main() {
   vec3 light = vec3(0.0);
   float rest = 1.0, distances = 0.0, weights = 0.0;
   bool first = true;
+  float lastDepth = -1.0;
   int most = int(frame.steps.x);
   for (int i = 0; i < most; i++) {
     float h = heightAt(kEye, d.y, t);
@@ -176,16 +185,24 @@ void main() {
     if (inHigh) dt = min(dt, min(frame.high.y / slope / 26.0, 0.3 + 0.015 * t));
     // Every ray has to reach the highest layer. One that ran out of steps would
     // leave high clouds only in a circle overhead, with a sharp edge.
-    dt *= 1.0 + 5.0 * smoothstep(0.55, 1.0, float(i) / float(most));
+    dt *= (1.0 + 0.5 * frame.rough.z) * (1.0 + 5.0 * smoothstep(0.55, 1.0, float(i) / float(most)));
     if (first) {
       t += dt * jitter;
       first = false;
       h = heightAt(kEye, d.y, t);
     }
     if (t >= end) break;
+    bool toBase = false;
+    if (inRain && frame.rough.z > 0.5) {
+      // A large step in the rain ends at the cloud, not somewhere in it: the
+      // dark base would be left out.
+      float way = max(wayUpTo(kEye, d.y, lowBase + 0.0005) - t, 0.001);
+      toBase = way < dt;
+      dt = min(dt, way);
+    }
     vec3 p = d * t;
     vec4 low = inLow ? lowAround(p, h) : inRain ? lowAt(p.xz) : vec4(0.0);
-    vec4 high = inMid || inHigh || inRain ? highAt(p.xz) : vec4(0.0);
+    vec4 high = inMid || inHigh || inRain ? highAt(p.xz, inMid ? frame.since.zw : inHigh ? frame.rough.xy : frame.since.xy) : vec4(0.0);
     float inside = 0.0, midInside = 0.0;
     float water = 0.0, rain = 0.0, ice = 0.0;
     float detail = 1.0 - smoothstep(25.0, 70.0, t);
@@ -207,7 +224,14 @@ void main() {
       float up = ((kGround + kEye) * frame.light.y + t * cosine) / (kGround + h);
       vec3 arriving = lightAt(h, up) * frame.light.w;
       float depth = 0.0;
-      if (water > 0.0 || inRain) depth = depthToLight(p, h, 0.5 + 0.5 * jitter);
+      // For rain the map alone tells enough when it has to be fast.
+      if (water > 0.0 || (inRain && frame.rough.z < 0.5)) {
+        // Behind much cloud, and where there is hardly any, every second step
+        // uses the depth of the one before.
+        bool again = lastDepth >= 0.0 && (rest < 0.3 || extinction * dt * rest < 0.004);
+        depth = again ? lastDepth : depthToLight(p, h, frame.rough.z > 0.5 ? fract(jitter + 0.61803399 * float(i)) : 0.5 + 0.5 * jitter);
+        lastDepth = again ? -1.0 : depth;
+      }
       vec3 source = vec3(0.0);
       if (water > 0.0) {
         vec3 shine = cloudLight(depth, dropletPhase, cosine);
@@ -250,12 +274,13 @@ void main() {
     bool empty = extinction <= 1e-4 && !inRain && (!inLow || (low.x < 0.02 && low.z < 0.02)) &&
                  (!inMid || (high.x < 0.02 && frame.rare.y <= 0.0));
     t += dt * (empty ? (inHigh ? 2.0 : 3.0) : 1.0);
+    if (toBase) first = true;
   }
 
   float mean = weights > 1e-4 ? distances / weights : end;
   if (weights > 1e-4) {
     vec3 airRest;
-    vec3 inFront = throughAir(d, 0.0, mean, 10, airRest);
+    vec3 inFront = throughAir(d, 0.0, mean, frame.rough.z > 0.5 ? 5 : 10, airRest);
     light = light * airRest + inFront * (1.0 - rest);
   }
 
@@ -272,7 +297,7 @@ void main() {
   float reach = min(min(mean, ground > 0.0 ? ground : 1e3), 70.0);
   if (frame.light.y > 0.015) {
     vec3 missing = vec3(0.0), airRest = vec3(1.0);
-    const int count = 14;
+    int count = frame.rough.z > 0.5 ? 7 : 14;
     float dt = reach / float(count);
     for (int i = 0; i < count; i++) {
       float s = (float(i) + jitter) * dt, h = heightAt(kEye, d.y, s);

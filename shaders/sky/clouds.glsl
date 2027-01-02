@@ -35,7 +35,8 @@ float isHeap, isSheet, isMidHeap, isMidSheet, isLens, isVirga, isFiber, isVeil, 
 // Extinction per km
 const float kLowDense = 38.0, kSheetDense = 36.0, kMidDense = 9.0;
 
-vec4 lowAt(vec2 p) { return textureLod(lowMap, mapPlace(p), 0.0); }
+// The map may be some frames old: the clouds have moved on since then.
+vec4 lowAt(vec2 p) { return textureLod(lowMap, mapPlace(p + frame.since.xy), 0.0); }
 // Bent by noise more and more with the height, or towers would have flat walls
 vec4 lowAround(vec3 p, float h) {
   vec3 q = vec3(p.x + frame.lowMoved.x, h - frame.shear.w * 0.0006, p.z + frame.lowMoved.y);
@@ -43,7 +44,8 @@ vec4 lowAround(vec3 p, float h) {
   float up = h - frame.low.x;
   return lowAt(p.xz + n * (0.5 + 5.0 * smoothstep(0.2, 6.0, up)));
 }
-vec4 highAt(vec2 p) { return textureLod(highMap, mapPlace(p), 0.0); }
+// It holds the middle and high clouds and the rain, and each has its own wind.
+vec4 highAt(vec2 p, vec2 since) { return textureLod(highMap, mapPlace(p + since), 0.0); }
 
 // detail: 0 for light rays. inside: 0 at the surface to 1 deep in the cloud
 // Where the air at p was before the mouse has pushed it
@@ -81,7 +83,9 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
 
   // Sheet. Its base and its thickness change from place to place.
   float s = 0.0, filled = 1.0, loose = 0.0;
-  if (map.z > 0.01) {
+  // Higher than this the sheet never comes, wherever it is thick and raised.
+  float sheetTop = 1.95 * frame.lowShape.y + 1.5 + frame.waves.z;
+  if (map.z > 0.01 && above < sheetTop) {
     vec4 wide = textureLod(shapeNoise, vec3(q.x, frame.shear.w * 8e-5, q.z) / vec3(15.0, 1.0, 11.0) + 0.17, 0.0);
     float thick = frame.lowShape.y * mix(0.45, 1.25, wide.g);
     // A closed sheet, not the rolls of Stratocumulus; and a deep one, with rain
@@ -104,7 +108,10 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
       // Far away the rows would look like scales.
       level -= frame.waves.z * exp(-length(p.xz) / 9.0) * (0.20 + 0.36 * sea) / thick;
     }
-    if (loose > 0.0) {
+    // How far the shreds can move the base at most: 1.1 is more than their sum.
+    // Outside of that nothing of the sheet is here, and the noise is not needed.
+    float reach = loose * mix(0.55, 1.1, deep) * 1.1 / thick;
+    if (loose > 0.0 && level > -reach && level < 1.0 + reach) {
       // Not a cloth: lumps and shreds of all sizes hang from the base, larger
       // and lower ones under a rain cloud.
       vec3 r = q - vec3(0.0, frame.shear.w * 0.0006, 0.0);
@@ -131,6 +138,10 @@ float lowDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
     lumps = mix(lumps, large * 0.62 + lumps * 0.45, tower);
   }
   float cut = 0.5 - (lumps - 0.5) * 2.3;
+  // The details can lower it by this much at most. Is it empty even then, as
+  // around every cloud, they are not needed.
+  float least = clamp(cut - 0.5 * mix(0.62, 0.36, tower) * detail, 0.0, 0.97);
+  if (d <= least * 0.92 - 0.34 && s <= least * 0.4) return 0.0;
   if (detail > 0.0) {
     vec2 fine = textureLod(detailNoise, (q - vec3(0.0, frame.shear.w * 0.0005, 0.0)) / 0.83, 0.0).rg;
     // Wisps at the base and where a cloud dissolves, billows above
@@ -229,9 +240,12 @@ float midDensity(vec3 p, float h, vec4 map, float detail, out float inside) {
   // Virga: rain or snow that dries up on its way
   float virga = 0.0;
   float fall = -part * frame.mid.y;
-  float wet = frame.rare.x * smoothstep(0.52, 0.66, textureLod(shapeNoise, vec3(q.x, 0.3, q.z) / 47.0 + 0.27, 0.0).a);
+  bool falling = fall > -0.4 * frame.mid.y && fall < 1.5;
+  float wet = 0.0;
+  if (falling && frame.rare.x > 0.0)
+    wet = frame.rare.x * smoothstep(0.52, 0.66, textureLod(shapeNoise, vec3(q.x, 0.3, q.z) / 47.0 + 0.27, 0.0).a);
   wet = max(wet * smoothstep(0.2, 0.7, map.x), 1.1 * hole * smoothstep(0.25, 0.6, map.x) * saturate(1.0 - 1.6 * length(q.xz - frame.hole.xy) / frame.hole.z));
-  if (wet > 0.0 && fall > -0.4 * frame.mid.y && fall < 1.5) {
+  if (wet > 0.0 && falling) {
     // Slower wind below: the streaks stay behind and bend.
     float down = max(fall, 0.0);
     vec2 s = q.xz + frame.shear.xy * 0.55 * down * down;
@@ -307,34 +321,37 @@ float highDensity(vec3 p, float h, vec4 map) {
     // hold the pattern like columns, and the view along them sees a smear.
     float middle = 0.5 + 0.16 * sin(q2.x / 6.3 + 1.4 * sin(q2.y / 9.1)) + 0.12 * sin(q2.y / 4.9 - q2.x / 11.0);
     float off = (part - middle) / 0.065;
-    // The crystals fall and stay behind. Only a little: the view adds up all
-    // heights, and a pattern that moves with them would be smeared.
-    float behind = -off * 0.04 * frame.shear.z;
-    vec2 w = vec2(along + behind, across);
-    w += vec2(3.2 * sin(across / 9.0 + 1.7 * sin(along / 17.0)) + 1.1 * sin(across / 3.7 + along / 7.0 + 1.0),
-              winding(along, across));
-    float level = part * 0.1 + frame.shear.w * 4e-5;
-    // Hardly longer than wide: a wide view draws out the corners already, and
-    // more than that looks like a photo of something that moved.
-    float coarse = textureLod(shapeNoise, vec3(w.x / 12.5, level, w.y / 11.5), 0.0).a;
-    float fine = textureLod(shapeNoise, vec3(w.x / 5.6, level, w.y / 5.2) + 0.21, 0.0).a;
-    // Small and crisp, or a thin cloud looks like one out of focus
-    float crisp = textureLod(shapeNoise, vec3(w.x / 1.9 + 0.4 * w.y, level, w.y / 1.7) + 0.43, 0.0).a;
-    float haze = textureLod(shapeNoise, vec3(q2.x, h * 0.8, q2.y) / 19.0 + 0.37, 0.0).a;
-    // Thin threads where a noise passes its middle: they curl and end by themselves.
-    float thread = textureLod(shapeNoise, vec3(w.x / 4.9, level, w.y / 4.1) + 0.57, 0.0).a;
-    thread = 1.0 - saturate(abs(thread - 0.5) * 6.0);
-    // Not the same everywhere: tufts, some with threads and some only a haze
-    float tuft = textureLod(shapeNoise, vec3(w.x / 50.0, 0.6, w.y / 43.0) + 0.13, 0.0).a;
-    float combed = smoothstep(0.36, 0.64, textureLod(shapeNoise, vec3(q2.x, 0.0, q2.y) / 130.0 + 0.71, 0.0).a);
-    float threads = 0.48 * coarse + 0.27 * fine + 0.25 * haze + (thread - 0.5) * 0.09 * combed;
-    threads += (crisp - 0.5) * 0.17;
-    threads += (smoothstep(0.32, 0.64, tuft) - 0.6) * 0.17;
-    // Where it begins or ends it is a faint breath without a clear edge, not a
-    // smaller piece of the same cloud.
-    float f = saturate((threads - mix(0.52, 0.38, map.z)) * mix(2.4, 3.6, map.z));
-    density += f * f * map.z * smoothstep(0.0, 0.8, map.z) * 2.3 * exp(-off * off);
-    NOTE(isFiber, density);
+    // Most of the layer is far from the sheet: there all this noise is not needed.
+    if (off * off < 6.0) {
+      // The crystals fall and stay behind. Only a little: the view adds up all
+      // heights, and a pattern that moves with them would be smeared.
+      float behind = -off * 0.04 * frame.shear.z;
+      vec2 w = vec2(along + behind, across);
+      w += vec2(3.2 * sin(across / 9.0 + 1.7 * sin(along / 17.0)) + 1.1 * sin(across / 3.7 + along / 7.0 + 1.0),
+                winding(along, across));
+      float level = part * 0.1 + frame.shear.w * 4e-5;
+      // Hardly longer than wide: a wide view draws out the corners already, and
+      // more than that looks like a photo of something that moved.
+      float coarse = textureLod(shapeNoise, vec3(w.x / 12.5, level, w.y / 11.5), 0.0).a;
+      float fine = textureLod(shapeNoise, vec3(w.x / 5.6, level, w.y / 5.2) + 0.21, 0.0).a;
+      // Small and crisp, or a thin cloud looks like one out of focus
+      float crisp = textureLod(shapeNoise, vec3(w.x / 1.9 + 0.4 * w.y, level, w.y / 1.7) + 0.43, 0.0).a;
+      float haze = textureLod(shapeNoise, vec3(q2.x, h * 0.8, q2.y) / 19.0 + 0.37, 0.0).a;
+      // Thin threads where a noise passes its middle: they curl and end by themselves.
+      float thread = textureLod(shapeNoise, vec3(w.x / 4.9, level, w.y / 4.1) + 0.57, 0.0).a;
+      thread = 1.0 - saturate(abs(thread - 0.5) * 6.0);
+      // Not the same everywhere: tufts, some with threads and some only a haze
+      float tuft = textureLod(shapeNoise, vec3(w.x / 50.0, 0.6, w.y / 43.0) + 0.13, 0.0).a;
+      float combed = smoothstep(0.36, 0.64, textureLod(shapeNoise, vec3(q2.x, 0.0, q2.y) / 130.0 + 0.71, 0.0).a);
+      float threads = 0.48 * coarse + 0.27 * fine + 0.25 * haze + (thread - 0.5) * 0.09 * combed;
+      threads += (crisp - 0.5) * 0.17;
+      threads += (smoothstep(0.32, 0.64, tuft) - 0.6) * 0.17;
+      // Where it begins or ends it is a faint breath without a clear edge, not a
+      // smaller piece of the same cloud.
+      float f = saturate((threads - mix(0.52, 0.38, map.z)) * mix(2.4, 3.6, map.z));
+      density += f * f * map.z * smoothstep(0.0, 0.8, map.z) * 2.3 * exp(-off * off);
+      NOTE(isFiber, density);
+    }
   }
   // The veil lies flat above, the ripples below.
   part = (h - frame.high.x - 0.6 * kHighSpread) / frame.high.y;
@@ -368,7 +385,7 @@ float shadowAt(vec3 p, float h) {
   if (l.y < 0.015) return 1.0;
   vec2 a = p.xz + l.xz * max(frame.low.x + 0.4 - h, 0.0) / l.y;
   vec2 b = p.xz + l.xz * max(frame.mid.x + 0.3 - h, 0.0) / l.y;
-  vec4 low = lowAt(a), high = highAt(b);
+  vec4 low = lowAt(a), high = highAt(b, frame.since.zw);
   float depth = 6.0 * smoothstep(0.2, 0.95, low.x) + 5.0 * smoothstep(0.2, 0.95, low.z) * frame.lowShape.y +
                 1.6 * smoothstep(0.3, 0.9, high.x);
   return exp(-depth);

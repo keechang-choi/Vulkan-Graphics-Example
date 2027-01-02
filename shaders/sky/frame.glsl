@@ -32,6 +32,9 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 trail;         // height, 0: none to 1, length, seconds
   vec4 flash;         // lightning: direction, elevation, brightness, its shape
   vec4 pick;          // direction to tell the name of, number of the question
+  vec4 since;         // how far low (xy) and middle clouds (zw) have moved since
+                      //   the weather map was drawn
+  vec4 rough;         // high clouds (xy), z: 0 all steps to 2 few steps
 } frame;
 
 const float PI = 3.14159265358979;

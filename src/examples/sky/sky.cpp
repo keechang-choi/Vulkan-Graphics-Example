@@ -100,6 +100,14 @@ void VgeExample::setupCommandLineParser(CLI::App& app) {
   app.add_option("--scale", opts.scale,
                  "The clouds of a frame have 1/1, 1/2 or 1/4 of the width")
       ->check(CLI::IsMember({1, 2, 4}));
+  app.add_option("--rough", opts.rough,
+                 "1 and 2: fewer and larger steps along the rays")
+      ->check(CLI::Range(0, 2));
+  app.add_option(
+         "--auto-quality", opts.autoQuality,
+         "Goes to --scale 4, then --rough 1 and 2, when the frames take "
+         "too long")
+      ->capture_default_str();
   app.add_option("--steps", opts.steps, "At most for each pixel")
       ->check(CLI::Range(16, 512));
   app.add_option("--map", opts.map, "Pixels of the map of the weather")
@@ -411,6 +419,34 @@ void VgeExample::createPipelines() {
 
 // ---------------------------------------------------------------------------
 // What changes with the time
+
+// Small GPUs, mostly on the web: only down, or it would swing.
+void VgeExample::updateQuality() {
+  // A pause is not a slow frame: the page was hidden, or something was loaded.
+  if (!opts.autoQuality || (opts.scale == 4 && opts.rough == 2) ||
+      frameTimer > 0.5f)
+    return;
+  meanFrame = drawn == 0 ? 0.f : glm::mix(meanFrame, frameTimer, 0.1f);
+  slowFor = meanFrame > 1.f / 40.f ? slowFor + frameTimer : 0.f;
+  if (slowFor < 1.2f) return;
+  if (opts.scale != 4) {
+    opts.scale = 4;
+    scaleChanged = true;
+    // Far too slow: the next level would come anyway.
+    if (meanFrame > 1.f / 15.f) opts.rough = 1;
+  } else {
+    opts.rough++;
+  }
+  meanFrame = slowFor = 0.f;
+  std::cout << "Slow frames: now --scale " << opts.scale << " --rough "
+            << opts.rough << std::endl;
+}
+
+// The light of the clear sky and the map of the weather hardly change from one
+// frame to the next. Below the best quality each has its turn in four frames.
+bool VgeExample::due(uint32_t turn) const {
+  return opts.scale == 1 || drawn == 0 || drawn % 4 == turn;
+}
 
 void VgeExample::updateView() {
   glm::vec3& rotation = viewerTransform.rotation;
@@ -847,6 +883,13 @@ void VgeExample::updateFrame() {
                                   (1.f - glm::smoothstep(8.f, 22.f, degrees))
                             : 0.f;
   ubo.rare = {state.virga, state.lenses, state.nets, state.calm * morning};
+  if (due(0)) {
+    lowMapped = lowWay;
+    midMapped = midWay;
+    highMapped = highWay;
+  }
+  ubo.since = glm::vec4(lowWay - lowMapped, midWay - midMapped);
+  ubo.rough = glm::vec4(highWay - highMapped, opts.rough, 0.f);
   ubo.pick = glm::vec4(question.direction, question.number);
   std::memcpy(uniformBuffers[currentFrameIndex]->getMappedData(), &ubo,
               sizeof(ubo));
@@ -872,6 +915,7 @@ void VgeExample::render() {
   prepareFrame();
   gpuTimer->read(currentFrameIndex);
   readAnswer();
+  updateQuality();
   if (scaleChanged) {
     scaleChanged = false;
     device.waitIdle();
@@ -926,12 +970,17 @@ void VgeExample::recordCommands() {
   cmd = &drawCmdBuffers[currentFrameIndex];
   cmd->begin({});
   gpuTimer->begin(*cmd, currentFrameIndex);
-  drawInto(transmittance, onePass, pipelines.transmittance, layouts.none,
-           noImages);
-  drawInto(many, onePass, pipelines.many, layouts.one, oneImage);
-  drawInto(skyView, onePass, pipelines.skyView, layouts.two, skyImages);
-  drawInto(ambient, onePass, pipelines.ambient, layouts.two, ambientImages);
-  drawInto(weatherMap, twoPass, pipelines.weather, layouts.none, noImages);
+  if (due(1)) {
+    drawInto(transmittance, onePass, pipelines.transmittance, layouts.none,
+             noImages);
+    drawInto(many, onePass, pipelines.many, layouts.one, oneImage);
+  }
+  if (due(2))
+    drawInto(skyView, onePass, pipelines.skyView, layouts.two, skyImages);
+  if (due(3))
+    drawInto(ambient, onePass, pipelines.ambient, layouts.two, ambientImages);
+  if (due(0))
+    drawInto(weatherMap, twoPass, pipelines.weather, layouts.none, noImages);
   if (question.sent != question.number) {
     question.sent = question.number;
     const auto compute = vk::PipelineBindPoint::eCompute;
@@ -1079,12 +1128,16 @@ void VgeExample::onUpdateUIOverlay() {
     ImGui::SliderFloat("turn", &opts.turn, -10.f, 10.f);
     ImGui::SliderFloat("exposure", &opts.exposure, 0.1f, 5.f, "%.2f",
                        ImGuiSliderFlags_Logarithmic);
-    int quality = opts.scale == 1 ? 0 : opts.scale == 2 ? 1 : 2;
+    int quality = opts.scale == 1 ? 0 : opts.scale == 2 ? 1 : 2 + opts.rough;
     if (ImGui::Combo("quality", &quality,
                      "best\0"
                      "good\0"
-                     "fast\0")) {
-      opts.scale = 1 << quality;
+                     "fast\0"
+                     "faster\0"
+                     "fastest\0")) {
+      opts.scale = 1 << std::min(quality, 2);
+      opts.rough = std::max(quality - 2, 0);
+      opts.autoQuality = false;  // whoever has chosen decides
       scaleChanged = true;
     }
     ImGui::SliderInt("most steps", &opts.steps, 32, 400);
